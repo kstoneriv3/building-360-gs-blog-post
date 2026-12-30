@@ -29,7 +29,7 @@ Solved with the OpenCV points in twelve views, unless the table says otherwise (
 | 4.0 min, dusk, some blur | warning: a weak place, one photo not placed, some masks refused | 23 of 25; with today's points 179 of 186 |
 | 23.4 min * | warning; the first solve went wrong and was repeated by itself | 198 of 198 |
 | 24.6 min, stairs, many people | warning: doubtful walking direction at 7 moments, some photos not placed | 619 of 619 |
-| 24.9 min indoors *, half of the photos blurred | **fail**: broken at one place, one photo turned 1.2 degrees wrongly | 96% of 1,811 |
+| 24.9 min indoors, half of the photos blurred | warning with the present version: two strong pairs of neighbours lost hold, doubtful walking direction at 20 moments. An earlier version failed it: one photo turned 1.2 degrees wrongly | 2,287 of 2,306 with today's points; earlier 96% of 1,811 |
 | 6.6 min hard walk with a weak place of two seconds | warning: a weak place (a fail before the rule below) | 240 of 248; with today's points 195 of 198 |
 
 \* Solved before the two lens centres and the gyro check below were added.
@@ -49,6 +49,7 @@ In the museum many parts look the same, the ceiling above all, so matches slip f
 - **Gyro check.** A tenth of the gyro is kept back and compared with the path. If a step is more than 3 degrees off, the path is solved again with the gyro everywhere. That happened in two walks and repaired both: in one, 159 pairs fitted before and 240 after.
 - **Drift of the size.** Along a chain of neighbours the size of the path drifts. On the 4.0-minute walk at dusk, with spherical SIFT, the largest part was 1.33 times the smallest, and 132 of 1,059 links between places seen twice (12%) went against the first solve. Of two starts, one ended with a jump and failed. Now the drift is taken out of the chain before that solve (`drift_free_start`): 57 of 1,059 go against it. In this step the links between neighbours keep their full weight. A version without that let false links between look-alike places tear the path: the museum walk below came out with 4 jumps. Six solves, from three starts with two sets of kept-back pairs, had no jump and lay within .16 steps of each other at most. All six keep a warning, for one or two weak links and refused people masks. The 1.9-minute walk, the same as MP4 and the hard walk stayed the same, within .011 steps.
 - **A weak place is not always a break.** The hard walk was refused for one place, at 4:47, where neighbouring photos lose hold of each other. But its path was right, within .05 steps of an accepted one. Such a place is now a warning if **all** of this holds: it is the only one and the camera does not jump; no pair of neighbours that lost hold there had 100 matches; at least three kept-back pairs start or end within 10 seconds on each side of it, and 90% of each side fit; the turn across it agrees with the gyro to 1 degree; and 90% of all kept-back pairs fit. We wrote the rule down before we tried it on wrong paths.
+- **A second solve where a weak place has too few kept-back pairs.** A 15.1-minute walk was refused for one second, at 12:40, although its path was right: .01 steps from an accepted one at the median, .81 at most, at one other photo. Only one kept-back pair lay before that second, and the rule asks for three. If the number of pairs is all that is missing, the program now solves the walk again with **all** pairs around the place kept back and asks those. 139 of 140 before it and 174 of 178 after it fit, and the turn agrees with the gyro to .47 degrees: a warning. Run by hand on the hard walk above, the same test gives 45 of 47 and 48 of 53, just over the 90%. We then broke both walks on purpose at that place, 13 ways each: all 26 were refused. The closest was a turn of 1 degree: its pairs still fitted, and only the gyro refused it, so a smaller wrong turn there can stay unseen. The second solve took half an hour and 5.2 GB, and it runs only in this case.
 
   | Path | Places | Strongest pair that lost hold | Result |
   |---|---|---|---|
@@ -56,7 +57,7 @@ In the museum many parts look the same, the ceiling above all, so matches slip f
   | The hard walk, broken there on purpose in eight ways, from 1 step to 25% larger | 1 | 48 | fail, all eight |
   | Two solves of it, each broken in twenty ways, ten in the middle of the walk and ten there | 1 | 48 | fail, all forty |
   | Three wrong paths of other walks, refused before the rule too | 5, 5 and 14 | 290 to 1,467 | fail |
-  | The 24.9-minute walk, where one photo is turned wrongly | 1 | 105 and 115, in two solves | fail |
+  | The 24.9-minute walk, solved by an earlier version, where one photo is turned wrongly | 1 | 105 and 115, in two solves | fail |
 
   The last one is the closest. In the two solves the turn there is 1.1 and 1.2 degrees off the gyro, and 6 of the 7 kept-back pairs after it fit. Each of three conditions refuses it, but none by much.
 - **Links under a repeating ceiling.** In the museum walk 27 of 1,345 links between places seen twice went against the finished path, just over the limit of 2%, so the walk was refused. We drew 8 of them. In at least 6 both photos show the same room, but the turn of the link was off by 1 to 4 degrees. The likely cause is the ceiling: its cells are all alike, and matches can slip from one to the next. Such links now stay out before the solve (`leave_out_slipped_links`), with the test that the kept-back pairs already had: off by more than 3 degrees from what the links within 6 seconds say. The path is not asked, so a wrong path cannot be made to look clean. If more than a fifth would go, none goes. In the museum 48 links stay out, none goes against the path at the end, and it lies .04 steps from the accepted one (most .17), where it was .13 (.69).
@@ -144,6 +145,7 @@ Each walk is judged by its own kept-back pairs, and only by those that other pai
 | temple, 6 walks | 95% of 3,707 | pass |
 | temple, 3 walks | 99.8% of 405 | pass |
 | university, 4 walks | 97% of 1,591 | pass |
+| house and its surroundings, 4 walks | 99% of 220 | warning: two weak places, and the fourth walk is hardly tested |
 | bridge, 2 walks | 37 of 37 | pass |
 | campus, 2 walks | 95% of 114 | pass |
 | large open place, 2 walks | 921 of 921 | pass |
@@ -152,9 +154,13 @@ The museum was then joined by one command from its two videos, with the program 
 
 Three walks of a university campus, 30 minutes each, were **not** tried with this check.
 
-Then we moved one walk of each join on purpose, 86 ways per walk: by 1 to 10 steps in eight directions, turned by 1 to 180 degrees, a tenth larger or smaller. In the join of three walks the third has only 32 of the 405 pairs; counted over all walks together, none of its 86 moves was noticed, now all are. In the join of six, 453 of 516 moves are refused (323 before); the others are at most 3 steps, 2 degrees or a tenth in size. In the museum 171 of 172 are refused. In the join of four, 317 of 344 are refused (261 before); the others are at most 2 steps or 1 degree. On the bridge and the campus all are refused. In the large open place 92 of 172 are refused; a shift of up to 4 steps can stay unseen there.
+Then we moved one walk of each join on purpose, 86 ways per walk: by 1 to 10 steps in eight directions, turned by 1 to 180 degrees, a tenth larger or smaller. In the join of three walks the third has only 32 of the 405 pairs; counted over all walks together, none of its 86 moves was noticed, now all are. In the join of six, 453 of 516 moves are refused (323 before); the others are at most 3 steps, 2 degrees or a tenth in size. In the museum 171 of 172 are refused. In the join of four, 317 of 344 are refused (261 before); the others are at most 2 steps or 1 degree. In the join around the house all 258 moves of the first three walks are refused, and none of the fourth (see below). On the bridge and the campus all are refused. In the large open place 92 of 172 are refused; a shift of up to 4 steps can stay unseen there.
 
 **Known limit: a warning where a refusal would be right.** In the museum, the second walk turned by 1 degree on purpose gives only the warning about look-alikes: 91% of its 172 confirmed pairs still fit, just over the limit. Counted over all pairs (72% fit) it would be refused, but so would the right join (80%). In the join of four walks, the second one moved by 2 steps along its direction gives the same warning: 91% of its 1,339 confirmed pairs fit, and 89% of all pairs, so it was refused before. We did not move the 90% to catch these two. So after this warning, look at the splat where the walks meet.
+
+**Known limit: a walk that is hardly tested.** In the join around the house, only 2 kept-back pairs tie the fourth walk to the others, and no other pairs confirm them. The join is right: all four walks lie within .02 steps of a join that we had accepted before, at the median, and .63 at most. But the check cannot show it for the fourth walk. Whatever we did to that walk on purpose, even a turn by 180 degrees, the result stayed the same warning, "hardly tested". So take this warning seriously and look where the walks meet.
+
+**`--join-doubtful`** goes on past a walk that failed only by a break. The join around the house, tried this way with the first walk as refused, gives a warning that names the walk and the second. A join of six walks with one wrong path in it is refused with the option too. In the join around the house the check was run on the finished join; the whole program was not run from the videos.
 
 ## Splats
 
@@ -212,7 +218,7 @@ Without a gyro, pictures are taken twelve times a second in fast turns. On a wal
 
 CUDA toolkit on an RTX 5090: `setup`, `doctor` and the 7 card tests pass with 12.8. 12.0, the package of Ubuntu, does not know the card, and 13.5 does not build; for both, `doctor` says what to install.
 
-The number of splats follows the memory of the card, so the MP4 run made three times as many. It needed 12.3 GiB of the card and 16 minutes. The scores of the two kinds of video come from different photos and are not a comparison of the videos. The Docker run was the last one: image built from nothing (6 minutes) with commit `0a5174f` of our working copy, then 19 minutes from `.insv` to splat. Later commits changed only these notes. The run without Docker was made earlier the same day; its path, solved again with that commit, is the same as the one from Docker (0.000 steps apart).
+The number of splats follows the memory of the card, so the MP4 run made three times as many. It needed 12.3 GiB of the card and 16 minutes. The scores of the two kinds of video come from different photos and are not a comparison of the videos. The Docker run was the last one: image built from nothing (6 minutes) with commit `0a5174f` of our working copy, then 19 minutes from `.insv` to splat. Since then these parts have changed: the check of the CUDA toolkit in `setup` and `doctor`, the second solve for a weak place, and `--join-doubtful`. With them, two walks of 4.9 and 6.5 minutes were solved, joined and checked in another fresh image, from finished pictures, points, masks and depth: the join passes, 37 of 37 pairs fit. No splat was trained in it. The run without Docker was made earlier the same day; its path, solved again with that commit, is the same as the one from Docker (0.000 steps apart).
 
 ## Not tested
 

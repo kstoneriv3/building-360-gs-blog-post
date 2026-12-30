@@ -331,6 +331,37 @@ def test_any_other_reason_stops_before_the_join(tmp_path, monkeypatch, worse):
     assert code == 1 and r["result"] == "fail" and not any(name.startswith("path.join") for _, name, _ in ran)
 
 
+BREAK = dict(cannot_pass=None, jumps=0, breaks=[["12:40 to 12:41", None, 144, 16]], check="fail", held_returns=dict(pairs=1902, good=0.99))
+
+
+def test_a_break_stops_the_join_unless_the_user_asks(tmp_path, monkeypatch):
+    code, r, ran = command_line(tmp_path, monkeypatch, walk="fail", walk_says=BREAK)
+    assert code == 1 and r["result"] == "fail" and not any(name.startswith("path.join") for _, name, _ in ran)
+
+
+def test_join_doubtful_goes_on_past_a_break_and_never_passes(tmp_path, monkeypatch):
+    code, r, ran = command_line(tmp_path, monkeypatch, "--join-doubtful", walk="fail", walk_says=BREAK)
+    assert code == 0 and r["result"] == "warning" and any("walk 1 FAILED" in w and "12:40" in w for w in r["reasons"])
+    assert all(w["doubtful"] for w in json.loads((tmp_path / "out/work/walks.json").read_text()))
+
+
+@pytest.mark.parametrize("worse", [dict(jumps=1), dict(cannot_pass="links contradict"), dict(held_returns=dict(pairs=900, good=0.3))])
+def test_join_doubtful_does_not_help_a_walk_with_another_fault(tmp_path, monkeypatch, worse):
+    code, r, ran = command_line(tmp_path, monkeypatch, "--join-doubtful", walk="fail", walk_says={**BREAK, **worse})
+    assert code == 1 and not any(name.startswith("path.join") for _, name, _ in ran)
+
+
+def test_a_refused_join_with_join_doubtful_makes_no_splat(tmp_path, monkeypatch):
+    code, r, ran = command_line(tmp_path, monkeypatch, "--join-doubtful", walk="fail", walk_says=BREAK, joined="fail")
+    assert code == 1 and r["result"] == "fail" and ran[-1][1] == "path.join_check"
+
+
+def test_only_the_breaks_named_before_are_known():
+    a, b = dict(time="12:40 to 12:41", jump_times_usual_step=None), dict(time="3:10 to 3:11", jump_times_usual_step=None)
+    assert join_check.known_breaks([a], BREAK) and not join_check.known_breaks([a, b], BREAK)
+    assert not join_check.known_breaks([{**a, "jump_times_usual_step": 7.0}], BREAK)
+
+
 def test_the_minute_with_most_misses():
     assert worst_minute([[10, 400], [70, 410], [130, 415], [415, 419]]) == "6:00 to 7:00"
     assert worst_minute([]) is None

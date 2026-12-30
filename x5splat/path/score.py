@@ -1,7 +1,11 @@
 """Judge a finished path with data that the solve never used: kept-back return pairs, gyro blocks and accelerometer samples. Writes score.json with pass, warning or fail."""
 
 import json
+import os
+import shutil
+import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
@@ -97,12 +101,44 @@ def weak_place(breaks, jumps, sec, good, turn):
     the walk has one break and no jump; no pair that died there had WEAK matches; within BESIDE seconds before and after it at least
     EACH_SIDE kept-back pairs start or end, and GOOD_SHARE of each side fit; the turn across it is the one of the gyro, to ACROSS degrees.
     breaks: what check_model.py found. sec: the two seconds of each kept-back pair, good: does it fit. turn: degrees off the gyro, None without a gyro."""
+    return weak_but_for_pairs(breaks, jumps, sec, good, turn) and beside_place(breaks[0], sec, good)[1]
+
+
+def beside_place(b, sec, good):
+    """Fitting and all kept-back pairs that start or end shortly before a place, and shortly after it; and are there enough on both sides?"""
+    side = [[int(good[m].sum()), int(m.sum())] for m in audit.near_place(sec, b["from_frame"] / 24, b["to_frame"] / 24, BESIDE)]
+    return side, all(n >= EACH_SIDE for _, n in side)
+
+
+def weak_but_for_pairs(breaks, jumps, sec, good, turn):
+    """All that weak_place() asks, but the number of kept-back pairs around the place. Then second_solve() can ask more of them."""
     if len(breaks) != 1 or jumps or breaks[0]["jump_times_usual_step"] is not None:
         return False
-    a, b = breaks[0]["from_frame"] / 24, breaks[0]["to_frame"] / 24
-    before, after = ((sec >= a - BESIDE) & (sec <= a)).any(1), ((sec >= b) & (sec <= b + BESIDE)).any(1)
-    held = all(m.sum() >= EACH_SIDE and good[m].mean() >= GOOD_SHARE for m in (before, after))
-    return bool(breaks[0]["strongest_lost"] < WEAK and held and turn is not None and turn < ACROSS)
+    fits = all(f >= GOOD_SHARE * n for f, n in beside_place(breaks[0], sec, good)[0])
+    return bool(breaks[0]["strongest_lost"] < WEAK and fits and turn is not None and turn < ACROSS)
+
+
+def second_solve(clip, folder):
+    """Few of the kept-back pairs may lie around a weak place by chance. Then the walk is solved again with ALL pairs around the place kept back, and
+    those are asked. Returns the fitting and all pairs before and after the place, and whether the place holds. The first path stays the result."""
+    seconds = [t / 24 for t in json.loads((Path(folder) / "score.json").read_text())["break_ticks"][0]]
+    home = Path(folder).parent / "place-test"
+    work, out = home / "work", home / "path"
+    work.mkdir(parents=True, exist_ok=True)
+    for p in Path(clip).iterdir():
+        if p.name not in ("held_matches.npz", "lk_dirs.npz", "weak_place.json") and not (work / p.name).exists():
+            (work / p.name).symlink_to(p.resolve())
+    (work / "weak_place.json").write_text(json.dumps(dict(seconds=seconds)))
+    print(f"  the walk is solved again to test the place at {seconds[0]:.0f} s", flush=True)
+    threads = {k: "4" for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS")}
+    with open(home / "log.txt", "w") as log:
+        line = [sys.executable, "-m", "x5splat.path.run", str(work), str(out)]
+        done = subprocess.run(line, env={**os.environ, **threads}, stdout=log, stderr=log).returncode == 0
+    if not done:  # the folder stays, its log says why
+        return dict(before=None, after=None, turn_deg=None, holds=False)
+    q = measure(work, out)
+    shutil.rmtree(home)
+    return dict(q["place_test"], holds=q["place_test"]["holds"] and q["verdict"] != "fail")
 
 
 def measure(clip, folder):
@@ -179,7 +215,16 @@ def measure(clip, folder):
     if out["breaks"]:
         i, j = (pos.get(t) for t in out["break_ticks"][0])
         off = None if I.from_pictures or i is None or j is None else float(angdeg(I.rel(k[i], k[j]).T @ Rm[i].T @ Rm[j]))
-        out["weak_place"] = len(rep["problems"]) == 1 and weak_place(w["breaks"], out["jumps"], sec[held], every, off)
+        alone = len(rep["problems"]) == 1
+        out["weak_place"] = alone and weak_place(w["breaks"], out["jumps"], sec[held], every, off)
+        out["ask_more_pairs"] = alone and not out["weak_place"] and weak_but_for_pairs(w["breaks"], out["jumps"], sec[held], every, off)
+    asked = Path(clip) / "weak_place.json"
+    if asked.exists():
+        a, b = (round(t * 24) for t in json.loads(asked.read_text())["seconds"])
+        side, enough = beside_place(dict(from_frame=a, to_frame=b), sec[held], every)
+        turn = float(angdeg(I.rel(a, b).T @ Rm[pos[a]].T @ Rm[pos[b]])) if a in pos and b in pos else None
+        fits = enough and all(f >= GOOD_SHARE * n for f, n in side)
+        out["place_test"] = dict(before=side[0], after=side[1], turn_deg=turn, holds=bool(fits and turn is not None and turn < ACROSS))
     # 4 tilt on accelerometer samples not used
     u, nrm, sd = I.up(k)
     lim = 0.15 if ((abs((g_ := I.up(base))[1] - 1) < 0.05) & (g_[2] < 0.15)).sum() >= 100 else np.median(g_[2])
@@ -237,7 +282,7 @@ def measure(clip, folder):
         )
         np.save(Path(folder) / "down.npy", -(Rm.transpose(0, 2, 1) @ up)[at])
     out.update(verdict(clip, out, int(len(np.load(Path(folder) / "model.npz")["k"]) - len(k))))
-    (Path(folder) / "score.json").write_text(json.dumps(out, indent=1, default=lambda x: x.item() if hasattr(x, "item") else str(x)))
+    write(out, folder)
     return out
 
 
@@ -289,6 +334,14 @@ def only_pairs(q):
     return q["verdict"] == "fail" and not other and h.get("pairs", 0) >= FEW_PAIRS and h["good"] < GOOD_SHARE
 
 
+def only_breaks(q):
+    """Was this walk refused for breaks alone, with no jump, no links against the path, and its kept-back pairs in order? With --join-doubtful a join
+    may still try it: where the pictures say little for a second, a right path can look broken. q: score.json of the walk."""
+    h = q.get("held_returns") or {}
+    pairs_fail = h.get("pairs", 0) >= FEW_PAIRS and h["good"] < GOOD_SHARE
+    return bool(q["verdict"] == "fail" and q.get("breaks") and not (q.get("cannot_pass") or q.get("jumps") or pairs_fail))
+
+
 def worst_minute(misses):
     """The minute of the walk in which most kept-back pairs miss, as 6:00 to 7:00. misses: the two seconds of each."""
     if not len(misses):
@@ -301,32 +354,33 @@ def s_last(clip):
     return np.load(Path(clip) / "features.npz")["k"][-1] / 24
 
 
-_H = {}
-
-
 def held_rays(clip, a, b):
     """Matches of a held pair, from shared features, verified without gyro."""
+    return held_matches(str(clip))[f"{a}-{b}"]
+
+
+@lru_cache(maxsize=2)  # by folder: a second solve in the same process keeps other pairs back
+def held_matches(clip):
     p = Path(clip) / "held_matches.npz"
-    if not _H:
-        if p.exists():
-            z = np.load(p)
-            _H.update({k: z[k] for k in z.files})
-        else:
-            z = np.load(Path(clip) / "features.npz")
-            z = {k: z[k] for k in z.files}
-            u = lambda i: (lambda x: x / np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-6))(
-                z["desc"][z["off"][i] : z["off"][i + 1]].astype(np.float32)
-            )
-            ry = lambda i: rays(z["xy"][z["off"][i] : z["off"][i + 1]].astype(float), 1600)
-            s, rows, h, _ = audit.held(clip)
-            for x in rows[h]:
-                i, j = int(x[0]), int(x[1])
-                m = best(u(i), u(j))
-                P, Q = ry(i)[m[:, 0]], ry(j)[m[:, 1]]
-                v = verify(P, Q, i * 10007 + j)
-                _H[f"{i}-{j}"] = np.stack([P[v["in"]], Q[v["in"]]])
-            np.savez(p, **_H)
-    return _H[f"{a}-{b}"]
+    if p.exists():
+        z = np.load(p)
+        return {k: z[k] for k in z.files}
+    z = np.load(Path(clip) / "features.npz")
+    z = {k: z[k] for k in z.files}
+    u = lambda i: (lambda x: x / np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-6))(
+        z["desc"][z["off"][i] : z["off"][i + 1]].astype(np.float32)
+    )
+    ry = lambda i: rays(z["xy"][z["off"][i] : z["off"][i + 1]].astype(float), 1600)
+    s, rows, h, _ = audit.held(clip)
+    found = {}
+    for x in rows[h]:
+        i, j = int(x[0]), int(x[1])
+        m = best(u(i), u(j))
+        P, Q = ry(i)[m[:, 0]], ry(j)[m[:, 1]]
+        v = verify(P, Q, i * 10007 + j)
+        found[f"{i}-{j}"] = np.stack([P[v["in"]], Q[v["in"]]])
+    np.savez(p, **found)
+    return found
 
 
 def lk_dirs(clip):
@@ -356,6 +410,21 @@ def lk_dirs(clip):
     return o
 
 
+def check(clip, folder):
+    """The judgement of a path. Where only the number of kept-back pairs around a weak place is missing, a second solve gives them."""
+    r = measure(clip, folder)
+    if r["verdict"] == "fail" and r.get("ask_more_pairs") and (r["held_returns"]["good"] or 0) >= GOOD_SHARE:
+        r["place_test"] = second_solve(clip, folder)
+        r["weak_place"] = r["place_test"]["holds"]
+        r.update(verdict(clip, r, int((~np.load(Path(folder) / "model.npz")["placed"]).sum())))
+        write(r, folder)
+    return r
+
+
+def write(r, folder):
+    (Path(folder) / "score.json").write_text(json.dumps(r, indent=1, default=lambda x: x.item() if hasattr(x, "item") else str(x)))
+
+
 if __name__ == "__main__":
-    r = measure(sys.argv[1], sys.argv[2])
+    r = check(sys.argv[1], sys.argv[2])
     print("result:", r["verdict"], "; ".join(r["reasons"]) or "all checks passed", flush=True)

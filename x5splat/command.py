@@ -452,7 +452,7 @@ def run(a):
 def run_joined(a, on, out):
     """Several walks of one place: the path of each, then one model of all of them, then one splat. Each walk has its own folder, OUT/walk1 and so on."""
     from .camera.pictures import describe
-    from .path.score import only_pairs
+    from .path.score import only_breaks, only_pairs
 
     if on.stitch_mask_deg:
         raise SystemExit("stitch_mask_deg is for stitched videos, and those cannot be joined")
@@ -477,7 +477,7 @@ def run_joined(a, on, out):
     )
 
     def work():
-        notes, keys, failed = [], [], []
+        notes, keys, failed, doubtful = [], [], [], set()
         for n, (video, recording) in enumerate(zip(videos, recordings), 1):
             print(f"Walk {n}: {video.name}")
             home = out / f"walk{n}"
@@ -496,7 +496,13 @@ def run_joined(a, on, out):
             said = ([recording["note"]] if recording.get("note") else []) + path["reasons"] + [w for q in job.sheet for w in q["warnings"]]
             if only_pairs(path):
                 notes.append(
-                    f"walk {n} failed its own check, only by its share of fitting picture pairs. Most misses are at {path['held_returns'].get('worst_minute')}. It has no jump and no break, so it was joined, and only the check of the join speaks for it. Look there in the splat"
+                    f"walk {n} failed its own check, only by its share of fitting picture pairs. Most misses are at {path['held_returns'].get('worst_minute')}. It has no jump and no break, so the join goes on, and only the check of the join speaks for it. Look there in the splat"
+                )
+                print(f"  {notes[-1]}")
+            elif a.join_doubtful and only_breaks(path):
+                doubtful.add(n)
+                notes.append(
+                    f"walk {n} FAILED its own check: broken at {', '.join(b[0] for b in path['breaks'])}. The join goes on because of --join-doubtful. Look there in the splat"
                 )
                 print(f"  {notes[-1]}")
             elif path["verdict"] == "fail":
@@ -509,12 +515,18 @@ def run_joined(a, on, out):
             ]
             return
         print("All walks")
-        job = Run(out, on, dict(fingerprint=keys, unit={}))
+        job = Run(out, on, dict(fingerprint=keys + sorted(doubtful), unit={}))
         settings.save(out / "work", on)
         (out / "work/walks.json").write_text(
             json.dumps(
                 [
-                    dict(video=str(v), work=str(out / f"walk{n}/work"), path=str(out / f"walk{n}/path"), ticks=q["ticks"])
+                    dict(
+                        video=str(v),
+                        work=str(out / f"walk{n}/work"),
+                        path=str(out / f"walk{n}/path"),
+                        ticks=q["ticks"],
+                        doubtful=n in doubtful,
+                    )
                     for n, (v, q) in enumerate(zip(videos, recordings), 1)
                 ],
                 indent=1,
@@ -600,6 +612,11 @@ def main():
         help="change a technique, for example --set splats=1000000. See: x5splat switches",
     )
     q.add_argument("--until", choices=("path", "splat"), default="splat")
+    q.add_argument(
+        "--join-doubtful",
+        action="store_true",
+        help="several videos: join them even if a walk failed its own check by a break, and by nothing else. The join must still pass its check, and the result is a warning at best",
+    )
     q.add_argument("--splat-anyway", action="store_true", help="make a splat even if the path failed its check")
     q.add_argument("--calibration", help="JSON file with measured values of your own camera (optional)")
     q.set_defaults(go=run)

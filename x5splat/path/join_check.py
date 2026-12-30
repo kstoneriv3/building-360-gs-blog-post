@@ -107,8 +107,12 @@ def run(work, out):
     agreed = confirmed(work, m, placed["pairs"])
     bad, warn = judge(m["held"], w, bends, leans, jumps, [n + 1 for n in range(len(W)) if n not in placed["T"]], agreed)
     report = check_model.check(out, out / "matches.db")
-    for name, x in report["walks"].items():  # every walk passed this check alone
-        if known_weak(x["breaks"], json.loads((Path(W[int(name[4:]) - 1]["path"]) / "score.json").read_text())):
+    for name, x in report["walks"].items():  # every walk passed this check alone, or the user let it through with --join-doubtful
+        q = W[int(name[4:]) - 1]
+        alone = json.loads((Path(q["path"]) / "score.json").read_text())
+        if q.get("doubtful") and x["breaks"] and known_breaks(x["breaks"], alone):
+            warn.append(f"{name}: broken at {', '.join(b['time'] for b in x['breaks'])}, as in its own check. Look there in the splat")
+        elif known_weak(x["breaks"], alone):
             warn.append(f"{name}: weak place at {x['breaks'][0]['time']}, known from its own check. Look there in the splat")
         elif x["breaks"]:
             bad.append(f"{name} is broken in the joined model at {', '.join(b['time'] for b in x['breaks'][:12])}")
@@ -152,6 +156,11 @@ def known_weak(breaks, alone):
         return False
     b = breaks[0]
     return b["time"] == alone["breaks"][0][0] and b["jump_times_usual_step"] is None and b["strongest_lost"] < WEAK
+
+
+def known_breaks(breaks, alone):
+    """Are all breaks of a walk in the joined model among those that its own check named, and none of them a jump?"""
+    return {b["time"] for b in breaks} <= {b[0] for b in alone["breaks"]} and all(b["jump_times_usual_step"] is None for b in breaks)
 
 
 def photos_placed(q):

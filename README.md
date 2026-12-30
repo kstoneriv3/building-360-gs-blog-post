@@ -107,7 +107,7 @@ The splat has 1,000,000 Gaussians in a file of 248 MB, and scores 21.2 dB on pho
 
 ### When it fails
 
-An indoor walk of 25 minutes, half of its photos blurred, ended like this. The path was solved, but one photo in a fast turn was turned about 1.2 degrees wrongly, so no splat was made:
+With an earlier version, an indoor walk of 25 minutes, half of its photos blurred, failed: one photo in a fast turn was turned about 1.2 degrees wrongly, so no splat was made. (The present version solves this walk, with a warning.) It ended like this:
 
 ```
 FAIL
@@ -157,7 +157,7 @@ The program estimates the camera poses of each walk, joins the walks into one mo
 
 **"The join of walk N is hardly tested"** is a warning: fewer than 10 of those kept-back pairs tie this walk to the others. The walks fit together as far as the program can see, but little is left to prove it. The splat is made. Look at the places where the walks meet before you trust it: a wall or a sign that stands there twice means that the join is wrong.
 
-- **A walk that fails only by its share of fitting picture pairs** is still joined, and the result is then a warning at best. Any other failure of a walk stops the join, even one bad second in a fast turn. Then leave that walk out.
+- **A walk that fails only by its share of fitting picture pairs** is still joined, and the result is then a warning at best. Any other failure of a walk stops the join, even one bad second in a fast turn. Then leave that walk out, or add `--join-doubtful` if a break is its only fault: the join must still pass its own check, and the result is a warning at best. Where one weak second is all that speaks against a walk, the program first solves it a second time to test that place.
 - **Your walks one by one:** `my-place/walk1/`, `walk2/` ... in the order you gave them. After a failed join they are still there.
 - **Which photo is from which walk:** `my-place/path/photos.csv`. In `images.bin` the names start with `walk1-`, `walk2-` ...
 - **One lens centre.** Joined walks do not use the distance between the two lenses. Near things may be a little less sharp.

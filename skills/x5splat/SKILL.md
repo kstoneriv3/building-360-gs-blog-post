@@ -137,7 +137,7 @@ Find the line that was printed. Try the remedies from left to right, one at a ti
 
 | It says | Usual cause | Do |
 |---|---|---|
-| `walk N: ...` and `the walks were not joined` | Walk N fails alone | Repair that walk as above, or leave it out |
+| `walk N: ...` and `the walks were not joined` | Walk N fails alone | Repair that walk as above, or leave it out. If its only fault is `broken at ...`, tell the user about `--join-doubtful`; use it only if they agree. The result is a warning at best |
 | `walk N failed its own check, only by its share of fitting picture pairs` | Often look-alike places. The join went on and passed its own check | A warning. Look at the splat at the time it names, and where the walks meet. If anything stands there twice, leave walk N out |
 | `walk N could not be placed in the others` | The walks share too few places, or a place looks like another one | Leave the walk out. Next time walk a stretch of the same path |
 | `kept-back picture pairs from different walks fit`, `the join bends walk N`, `lean against each other` | The walks were put together wrongly, or one of them is bent | Report it. Do not use `--splat-anyway`. Run the walks one by one |

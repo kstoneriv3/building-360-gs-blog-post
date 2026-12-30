@@ -1,6 +1,7 @@
 """Offline return search, for holding back and for recall only: every 2nd second against every 2nd second, >= 15 s apart.
 First 1,000 strongest features, then full features where >= 12 matches pass a strict ratio of 0.65 (on 2,408 random pairs of one museum walk this kept all returns with >= 60 matches and 98% of those with >= 40). No gyro, no path. Writes returns.npz with held episodes."""
 
+import json
 import sys
 import time
 from pathlib import Path
@@ -73,7 +74,16 @@ def held(clip, share=0.2, least=0.1, seed=20261222):
         return s, r, np.zeros(0, bool), np.zeros(0, int)
     e = cKDTree(s).query_pairs(4.01, p=np.inf, output_type="ndarray")
     label = connected_components(coo_matrix((np.ones(len(e)), e.T), (len(s),) * 2), False)[1]
-    return s, r, *draw(s, label, share, least, seed)
+    back, piece = draw(s, label, share, least, seed)
+    place = Path(clip) / "weak_place.json"
+    if place.exists():  # a second solve that asks about one place: every pair that starts or ends around it is kept back too
+        back = back | near_place(s, *json.loads(place.read_text())["seconds"]).any(0)
+    return s, r, back, piece
+
+
+def near_place(s, a, b, reach=10):
+    """Two rows: which pairs start or end within `reach` seconds before second a, and which within `reach` seconds after second b."""
+    return np.stack([((s >= a - reach) & (s <= a)).any(1), ((s >= b) & (s <= b + reach)).any(1)])
 
 
 def banned(clip):
