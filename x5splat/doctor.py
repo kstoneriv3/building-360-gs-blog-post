@@ -34,6 +34,7 @@ def check(where="."):
         f"free disk here: {free:.0f} GB. A run needs about 1 GB per minute of video for short walks"
         + ("" if free > 20 else ". Free some space or use another disk"),
     )
+    own = None
     try:
         import torch
 
@@ -70,7 +71,9 @@ def check(where="."):
     for tool, how in (("g++", "sudo apt install g++"), ("git", "sudo apt install git")):
         say("ok" if shutil.which(tool) else "FIX", tool + ("" if shutil.which(tool) else f" is missing: {how}"))
     try:
-        say("ok", f"CUDA compiler: {build.nvcc()}")
+        tool = build.nvcc()
+        fault = own and build.compiler_fault(tool, own)
+        say("FIX" if fault else "ok", f"CUDA compiler: {fault or tool}")
         build.cuda_include()
         build.flow_library()
         say("ok", "optical flow of the card can be used")

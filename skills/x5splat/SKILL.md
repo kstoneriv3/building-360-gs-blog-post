@@ -39,7 +39,7 @@ Go on when `doctor` says `Ready`. Otherwise do what each `FIX` line says and run
 
 | `doctor` or `setup` says | Do |
 |---|---|
-| no `nvcc`, or `cuda.h` was not found | Install [CUDA toolkit 12.x](https://developer.nvidia.com/cuda-12-8-0-download-archive); the user must do this, it needs `sudo`. If it is installed, set `CUDA_HOME` to its folder, for example `/usr/local/cuda-12.8` |
+| no `nvcc`, `nvcc` is too old for this card, CUDA toolkit 13, or `cuda.h` was not found | Install [CUDA toolkit 12.8](https://developer.nvidia.com/cuda-12-8-0-download-archive) or a newer 12.x. RTX 50 cards need it, the package of Ubuntu is older, and 13 does not work. The user must do this, it needs `sudo`. If it is installed, set `CUDA_HOME` to its folder, for example `/usr/local/cuda-12.8` |
 | fewer than 6.5 GiB of the card are free | Close other programs that use the card: browsers, games, other AI programs |
 | `nvcc` refuses the compiler | `sudo apt install g++-13`, then `export NVCC_CCBIN=/usr/bin/g++-13` |
 | SAM 3 cannot be downloaded | The user asks for access on its page, waits for the answer, then `hf auth login` |

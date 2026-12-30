@@ -4,6 +4,7 @@ import ctypes
 import fcntl
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,6 +14,7 @@ CACHE = Path(os.environ.get("X5SPLAT_CACHE", Path.home() / ".cache/x5splat"))
 os.environ.setdefault("TORCH_EXTENSIONS_DIR", str(CACHE / "gsplat"))
 if shutil.which("g++"):
     os.environ.setdefault("NVCC_CCBIN", shutil.which("g++"))  # nvcc would take gcc, which may have no C++ part
+NEWER = "Install CUDA toolkit 12.8 or a newer 12.x (the package of Ubuntu is older) and set CUDA_HOME to its folder, for example /usr/local/cuda-12.8"
 CARD = CACHE / "card-kernels.txt"  # "built", or "failed" from the start of the last setup until it succeeds
 FLAGS = {
     "ba_lens": ["-fopenmp"],
@@ -82,6 +84,17 @@ def nvcc():
     return need("nvcc", "to build the GPU kernels", "Install the CUDA toolkit, or set CUDA_HOME")
 
 
+def compiler_fault(tool, own):
+    """What is wrong with this CUDA compiler for a card such as sm_120, and what to do. None: nothing."""
+    try:
+        known = re.findall(r"\bsm_\d+\b", subprocess.run([tool, "--help"], capture_output=True, text=True, check=True).stdout)
+    except (OSError, ValueError, subprocess.CalledProcessError) as e:
+        return f"{tool} cannot be started ({e}). {NEWER}"
+    if not known:
+        return f"{tool} does not say which cards it knows. {NEWER}"
+    return None if own in known else f"{tool} is too old for this card ({own}). {NEWER}"
+
+
 def flow_headers(download=False):
     where = CACHE / "optical-flow-headers"
     if not (where / "nvOpticalFlowCuda.h").exists():
@@ -97,6 +110,9 @@ def flow_headers(download=False):
 def cuda_include():
     for p in (Path(nvcc()).resolve().parents[1] / "include", Path("/usr/include")):
         if (p / "cuda.h").is_file():
+            version = re.search(r"define CUDA_VERSION +(\d+)", (p / "cuda.h").read_text(errors="replace"))
+            if version and int(version[1]) >= 13000:
+                raise SystemExit(f"CUDA toolkit 13 does not work with this program ({p}). {NEWER}")
             return p
     raise SystemExit("cuda.h was not found. Install the CUDA toolkit, or set CUDA_HOME")
 
@@ -125,6 +141,8 @@ def load_cuda(source, *flags):
 
     major, minor = torch.cuda.get_device_capability(0)
     tool = nvcc()
+    if fault := compiler_fault(tool, f"sm_{major}{minor}"):
+        raise SystemExit(fault)
     command = [
         tool,
         "--shared",

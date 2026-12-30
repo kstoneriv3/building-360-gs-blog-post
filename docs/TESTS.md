@@ -210,6 +210,8 @@ Without a gyro, pictures are taken twelve times a second in fast turns. On a wal
 | `.insv`, in Docker | pass | 204 of 204 | 1,000,000, 21.2 dB on 7 photos |
 | stitched MP4 of the same walk, without Docker and **without the memory limit** | pass; up, turns and size not checked | 183 of 183 | 3,000,000, 22.4 dB on 7 photos |
 
+CUDA toolkit on an RTX 5090: `setup`, `doctor` and the 7 card tests pass with 12.8. 12.0, the package of Ubuntu, does not know the card, and 13.5 does not build; for both, `doctor` says what to install.
+
 The number of splats follows the memory of the card, so the MP4 run made three times as many. It needed 12.3 GiB of the card and 16 minutes. The scores of the two kinds of video come from different photos and are not a comparison of the videos. The Docker run was the last one: image built from nothing (6 minutes) with commit `0a5174f` of our working copy, then 19 minutes from `.insv` to splat. Later commits changed only these notes. The run without Docker was made earlier the same day; its path, solved again with that commit, is the same as the one from Docker (0.000 steps apart).
 
 ## Not tested

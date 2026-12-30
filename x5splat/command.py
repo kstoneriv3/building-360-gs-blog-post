@@ -551,7 +551,7 @@ def setup(a):
     build.CARD.write_text("failed")
     prefix = shlex.split(os.environ.get("X5SPLAT_GPU_PREFIX", "").replace("{stage}", "setup"))
     if subprocess.run(prefix + [sys.executable, "-m", "x5splat.gpu.prepare"]).returncode:
-        raise SystemExit("The kernels for the graphics card could not be built")
+        raise SystemExit("The kernels for the graphics card could not be built. The lines above say why")
     build.CARD.write_text("built")
     missing = 0
     for w in models.ALL:
