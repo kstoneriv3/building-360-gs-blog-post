@@ -126,8 +126,11 @@ In both, one of the walks had a warning of its own, so the verdict of the whole 
 | moved 3 steps along | 84 and 87% | refused |
 | moved 5 steps, along or aside | 53 to 77% | refused |
 | 10% larger | 99 to 100% | not seen |
+| 10% smaller | 99% | not seen |
 
 So in an open place a pass does not prove a join to within three steps, or a tenth of its size. The reason is the limit: a pair fits if its error is below .5 degrees, and a shift of one step raised the median error there only from .04 to about .11.
+
+With three or more walks, one with few shared places can hide: the 90% is counted over the pairs of all walks together. In a join of three walks, the third had only 32 of the 405 kept-back pairs. Moved by 5 steps it was not noticed, because 92% of all pairs still fit.
 
 ## Splats
 
