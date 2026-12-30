@@ -94,6 +94,7 @@ PATH = (
             "gyro_far_deg",
             "lens_distance_mm",
             "drift_free_start",
+            "leave_out_slipped_links",
             "second_solve_percent",
             "path_seed",
         ),
@@ -451,6 +452,7 @@ def run(a):
 def run_joined(a, on, out):
     """Several walks of one place: the path of each, then one model of all of them, then one splat. Each walk has its own folder, OUT/walk1 and so on."""
     from .camera.pictures import describe
+    from .path.score import only_pairs
 
     if on.stitch_mask_deg:
         raise SystemExit("stitch_mask_deg is for stitched videos, and those cannot be joined")
@@ -492,7 +494,12 @@ def run_joined(a, on, out):
             path = json.loads((home / "path/score.json").read_text())
             print(f"  path: {path['verdict']}")
             said = ([recording["note"]] if recording.get("note") else []) + path["reasons"] + [w for q in job.sheet for w in q["warnings"]]
-            if path["verdict"] == "fail":
+            if only_pairs(path):
+                notes.append(
+                    f"walk {n} failed its own check, only by its share of fitting picture pairs. Most misses are at {path['held_returns'].get('worst_minute')}. It has no jump and no break, so it was joined, and only the check of the join speaks for it. Look there in the splat"
+                )
+                print(f"  {notes[-1]}")
+            elif path["verdict"] == "fail":
                 failed += [f"walk {n}: {w}" for w in path["reasons"]]
             notes += [f"walk {n}: {w}" for w in said]
             keys.append(job.keys["path-check"])

@@ -28,6 +28,7 @@ TESTED = dict(
     gyro_check_deg=20.0,
     turned_check=True,
     drift_free_start=True,
+    leave_out_slipped_links=True,
     second_solve_percent=10.0,
     gyro_everywhere=True,
     gyro_far_deg=3.0,

@@ -35,28 +35,28 @@ double cost(int np,const long*off,const int*cam,const D*b,const D*sg,const D*R,c
 #pragma omp parallel for reduction(+:s) schedule(static,256)
   for(int p=0;p<np;p++)for(long k=off[p];k<off[p+1];k++){Ob o=eval(R+9*cam[k],C+3*cam[k],X+3*p,b+3*k,sg[k],c,false);s+=o.rho;if(per)per[k]=std::sqrt(o.r[0]*o.r[0]+o.r[1]*o.r[1]);}
   return s;}
-// S (6n x 6n, upper blocks filled), g (6n). lam: LM damping on points.
+// S (6n x 6n, upper blocks filled), g (6n). lam: LM damping on points. All threads add into the one S: it is far too large for a copy each.
+// A camera's six rows are locked while one point is added to them.
 void build(int n,int np,const long*off,const int*cam,const D*b,const D*sg,const D*R,const D*C,const D*X,D c,D lam,D*S,D*g){
-  long N=6L*n; int T=omp_get_max_threads(); std::vector<std::vector<D>> SS(T),GG(T);
+  long N=6L*n; D*s=S,*h=g; std::vector<omp_lock_t> row(n); for(auto&l:row)omp_init_lock(&l);
 #pragma omp parallel
- {int t=omp_get_thread_num(); D*s=S,*h=g; if(t){SS[t].assign(N*N,0);GG[t].assign(N,0);s=SS[t].data();h=GG[t].data();}
-  std::vector<Ob> o;std::vector<D> W,Y;
+ {std::vector<Ob> o;std::vector<D> W,Y;
 #pragma omp for schedule(dynamic,512)
   for(int p=0;p<np;p++){int m=off[p+1]-off[p];o.resize(m);W.resize(18*m);Y.resize(18*m);D V[9]={0},gp[3]={0};
     for(int a=0;a<m;a++){long k=off[p]+a;o[a]=eval(R+9*cam[k],C+3*cam[k],X+3*p,b+3*k,sg[k],c,true);Ob&q=o[a];
       for(int i=0;i<3;i++){for(int j=0;j<3;j++)V[3*i+j]+=q.w*(q.Jp[i]*q.Jp[j]+q.Jp[3+i]*q.Jp[3+j]);gp[i]+=q.w*(q.Jp[i]*q.r[0]+q.Jp[3+i]*q.r[1]);}
       for(int i=0;i<6;i++)for(int j=0;j<3;j++)W[18*a+3*i+j]=q.w*(q.Jc[i]*q.Jp[j]+q.Jc[6+i]*q.Jp[3+j]);}
     D tr=(V[0]+V[4]+V[8])/3; for(int i=0;i<3;i++)V[4*i]+=lam*V[4*i]+1e-9*tr+1e-18; D Vi[9]; if(!inv3(V,Vi))continue;
-    for(int a=0;a<m;a++){Ob&q=o[a];long ci=6L*cam[off[p]+a];
-      for(int i=0;i<6;i++){h[ci+i]+=q.w*(q.Jc[i]*q.r[0]+q.Jc[6+i]*q.r[1]);for(int j=0;j<6;j++)s[(ci+i)*N+ci+j]+=q.w*(q.Jc[i]*q.Jc[j]+q.Jc[6+i]*q.Jc[6+j]);}
+    for(int a=0;a<m;a++){Ob&q=o[a];int c0=cam[off[p]+a];long ci=6L*c0;
       for(int i=0;i<6;i++)for(int j=0;j<3;j++){D z=0;for(int l=0;l<3;l++)z+=W[18*a+3*i+l]*Vi[3*l+j];Y[18*a+3*i+j]=z;}
-      for(int i=0;i<6;i++)for(int l=0;l<3;l++)h[ci+i]-=Y[18*a+3*i+l]*gp[l];}
-    for(int a=0;a<m;a++){long ci=6L*cam[off[p]+a];for(int e=0;e<m;e++){long cj=6L*cam[off[p]+e];if(cj<ci)continue;
-      for(int i=0;i<6;i++)for(int j=0;j<6;j++){D z=0;for(int l=0;l<3;l++)z+=Y[18*a+3*i+l]*W[18*e+3*j+l];s[(ci+i)*N+cj+j]-=z;}}}
-  }
-#pragma omp critical
-  if(t){for(long i=0;i<N*N;i++)S[i]+=s[i];for(long i=0;i<N;i++)g[i]+=h[i];}
- }}
+      omp_set_lock(&row[c0]);
+      for(int i=0;i<6;i++){h[ci+i]+=q.w*(q.Jc[i]*q.r[0]+q.Jc[6+i]*q.r[1]);for(int j=0;j<6;j++)s[(ci+i)*N+ci+j]+=q.w*(q.Jc[i]*q.Jc[j]+q.Jc[6+i]*q.Jc[6+j]);}
+      for(int i=0;i<6;i++)for(int l=0;l<3;l++)h[ci+i]-=Y[18*a+3*i+l]*gp[l];
+      for(int e=0;e<m;e++){long cj=6L*cam[off[p]+e];if(cj<ci)continue;
+      for(int i=0;i<6;i++)for(int j=0;j<6;j++){D z=0;for(int l=0;l<3;l++)z+=Y[18*a+3*i+l]*W[18*e+3*j+l];s[(ci+i)*N+cj+j]-=z;}}
+      omp_unset_lock(&row[c0]);}
+  }}
+  for(auto&l:row)omp_destroy_lock(&l);}
 void back(int np,const long*off,const int*cam,const D*b,const D*sg,const D*R,const D*C,const D*X,D c,D lam,const D*dc,D*dX){
 #pragma omp parallel for schedule(static,256)
   for(int p=0;p<np;p++){D V[9]={0},g[3]={0};for(long k=off[p];k<off[p+1];k++){Ob q=eval(R+9*cam[k],C+3*cam[k],X+3*p,b+3*k,sg[k],c,true);const D*d=dc+6*cam[k];D r[2]={q.r[0],q.r[1]};

@@ -35,20 +35,52 @@ def load_model(p):
     return z["k"][g], z["R"][g], z["C"][g], z["X"], idx[z["cam"][o]], pt[o], z["b"][o].astype(float)
 
 
+def beside(h, sec, rows, tick, I, reach):
+    """How far the turn of pair h is from what each pair within `reach` seconds at both ends says, carried over with the gyro (degrees)."""
+    n = np.flatnonzero((abs(sec - sec[h]) <= reach).all(1))
+    n = [m for m in n if m != h and all(not I.from_pictures or I.sure(*sorted((tick[h, e], tick[m, e]))) for e in (0, 1))]
+    if not n:
+        return np.zeros(0)
+    say = np.array([I.rel(tick[h, 0], tick[m, 0]) @ expm(rows[m, 4:7]) @ I.rel(tick[m, 1], tick[h, 1]) for m in n])
+    return np.atleast_1d(angdeg(expm(rows[h, 4:7]).T @ say))
+
+
 def turned_alone(sec, rows, I, reach=6, limit=3.0, few=3):
     """Which pairs of places seen twice say something else than the pairs around them. Along a row of equal windows the matches of one pair can slip to
     the next window, and matches in one small patch do not fix a turn. Then its turn is off by several degrees from what the pairs within
     `reach` seconds at both ends say, carried over with the gyro. The path is not asked: where the path is wrong, the pairs still agree.
     A pair with fewer than `few` such neighbours is not judged. sec: the two seconds of each pair, rows: what audit.py found, I: the gyro."""
-    turn, tick = expm(rows[:, 4:7]), np.round(sec * 24).astype(int)
+    tick = np.round(sec * 24).astype(int)
     alone = np.zeros(len(sec), bool)
     for h in range(len(sec)):
-        n = np.flatnonzero((abs(sec - sec[h]) <= reach).all(1))
-        n = [m for m in n if m != h and all(not I.from_pictures or I.sure(*sorted((tick[h, e], tick[m, e]))) for e in (0, 1))]
-        if len(n) >= few:
-            say = np.array([I.rel(tick[h, 0], tick[m, 0]) @ turn[m] @ I.rel(tick[m, 1], tick[h, 1]) for m in n])
-            alone[h] = np.median(angdeg(turn[h].T @ say)) > limit
+        off = beside(h, sec, rows, tick, I, reach)
+        alone[h] = len(off) >= few and np.median(off) > limit
     return alone
+
+
+def confirmed(sec, rows, held, I, reach=6, near=1.0, few=3):
+    """Which of the kept-back pairs are confirmed by the pairs around them: at least `few` of those within `reach` seconds at both ends, and at
+    least half of them, agree with its turn to `near` degrees. Photos of two different spots that look alike rarely agree so well. The path is not asked."""
+    tick, sure = np.round(sec * 24).astype(int), []
+    for h in np.flatnonzero(held):
+        off = beside(h, sec, rows, tick, I, reach)
+        sure.append((off < near).sum() >= few and (off < near).mean() >= 0.5)
+    return np.array(sure, bool)
+
+
+def second_look(s, sure, good):
+    """Do the confirmed pairs fit? Asked only where too few of all pairs do. s: the two seconds of each kept-back pair. Nine of ten must fit, over
+    the whole walk and also among those that span any one moment: a path that is wrong from some moment on is seen by the pairs across it."""
+    s = np.sort(s, 1)
+    across = [m for t in np.unique(s) + 0.5 if (m := sure & (s[:, 0] < t) & (s[:, 1] >= t)).sum() >= 5]
+    worst = min((float(good[m].mean()) for m in across), default=None)
+    share = float(good[sure].mean()) if sure.any() else None
+    return dict(
+        pairs=int(sure.sum()),
+        good=share,
+        worst_moment=worst,
+        fits=bool(sure.sum() >= FEW_PAIRS and share >= GOOD_SHARE and worst is not None and worst >= GOOD_SHARE),
+    )
 
 
 def left_out(sec, rows, held, I):
@@ -139,8 +171,11 @@ def measure(clip, folder):
         episodes=len(set(eid)),
         episodes_good=float(np.mean([g[eid == e].mean() > 0.5 for e in set(eid)])) if len(g) else None,
         median_error_deg=float(np.median(er)) if len(g) else None,
+        worst_minute=worst_minute(sec[held][~alone][~g]),
         bad_pairs=[(float(x), float(y)) for (x, y), z in zip(sec[held][~alone], g) if not z][:400],
     )
+    if len(g) >= FEW_PAIRS and g.mean() < GOOD_SHARE:
+        out["second_look"] = second_look(sec[held], confirmed(sec, rows, held, I), every)
     if out["breaks"]:
         i, j = (pos.get(t) for t in out["break_ticks"][0])
         off = None if I.from_pictures or i is None or j is None else float(angdeg(I.rel(k[i], k[j]).T @ Rm[i].T @ Rm[j]))
@@ -219,7 +254,13 @@ def verdict(clip, q, unplaced):
         warn.append(f"weak place at {q['breaks'][0][0]}: the pictures there hold the path together only loosely. Look there in the splat")
     elif q["check"] == "fail":
         bad += q["check_problems"]
-    if h["pairs"] >= FEW_PAIRS and h["good"] < GOOD_SHARE:
+    look = q.get("second_look")
+    if look and look["fits"] and not bad and not q.get("breaks"):  # never where a jump, a break or anything else speaks against the path
+        warn.append(
+            f"only {100 * h['good']:.0f}% of {h['pairs']} kept-back picture pairs fit the path. But of the {look['pairs']} that other pairs around them confirm, {100 * look['good']:.0f}% fit. "
+            "Probably photos of different spots that look alike were mixed up. Look for doubled walls before you trust the path"
+        )
+    elif h["pairs"] >= FEW_PAIRS and h["good"] < GOOD_SHARE:
         bad.append(
             f"only {100 * h['good']:.0f}% of {h['pairs']} kept-back picture pairs from different visits fit the path (at least {100 * GOOD_SHARE:.0f}% needed)"
         )
@@ -238,6 +279,22 @@ def verdict(clip, q, unplaced):
     if json.loads((Path(clip) / "refused_masks.json").read_text())["flag"]:
         warn.append("several people masks failed the mask check; look at the masks")
     return dict(verdict="fail" if bad else "warning" if warn else "pass", reasons=bad + warn)
+
+
+def only_pairs(q):
+    """Was this walk refused for the share of its kept-back pairs alone? Then a join may still try it: look-alike spots make right paths fail so, and
+    the join has tests of its own. Any other reason, a jump or a break stops. q: score.json of the walk."""
+    h = q.get("held_returns") or {}
+    other = q.get("cannot_pass") or q.get("jumps") or q.get("breaks") or q.get("check", "fail") == "fail"
+    return q["verdict"] == "fail" and not other and h.get("pairs", 0) >= FEW_PAIRS and h["good"] < GOOD_SHARE
+
+
+def worst_minute(misses):
+    """The minute of the walk in which most kept-back pairs miss, as 6:00 to 7:00. misses: the two seconds of each."""
+    if not len(misses):
+        return None
+    m = int(np.bincount(np.concatenate([np.unique(e) for e in np.asarray(misses, float) // 60]).astype(int)).argmax())
+    return f"{m}:00 to {m + 1}:00"
 
 
 def s_last(clip):

@@ -1,6 +1,7 @@
 """Joining walks: the placement of one walk in another, the limits of the check, and what the command refuses."""
 
 import json
+import pickle
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,6 +11,7 @@ from x5splat import command
 from x5splat.camera import pictures
 from x5splat.path import join, join_check
 from x5splat.path.geom import expm
+from x5splat.path.score import worst_minute
 
 TRUE = 1.7, 0.8, np.array([5.0, -3, 0.4])  # size, heading, shift of the second walk in the first
 
@@ -169,34 +171,62 @@ def test_a_hardly_tested_walk_does_not_hide_among_others():
     assert not bad and len(warn) == 1 and "walk 3 is hardly tested: only 9" in warn[0]
 
 
-def test_the_need_grows_with_the_threads():
-    assert 11.8 < join.memory(2654, 7.962e6, 4) < 12.5  # the most measured was 11.8
-    assert join.memory(6097, 18.291e6, 4) > 50
-    assert join.memory(6097, 18.291e6, 1) < 20
+def test_the_need_grows_with_the_square_of_the_photos():
+    assert 1.85 < join.memory(1133, 3.4e6) < 2.2  # measured: 1.85
+    assert 18 < join.memory(6097, 18.291e6) < 22
 
 
-def test_too_little_memory_is_said_before_the_solve(tmp_path, capsys):
+def three_walks(rows):
+    """rows: (walk, walk, how many, error, confirmed)"""
+    held = np.array([[a, b, 80, e] for a, b, n, e, _ in rows for _ in range(n)], float)
+    agreed = np.array([c for *_, n, _, c in rows for _ in range(n)], bool)
+    return join_check.judge(held, np.arange(3), [np.full(9, 0.01)] * 3, {}, (0, 0, 0), (), agreed)
+
+
+def test_a_wrong_walk_with_few_pairs_does_not_hide_among_others():
+    bad, _ = three_walks([(0, 1, 500, 0.1, True), (1, 2, 30, 3.0, True)])
+    assert any("walk 3 does not fit" in b for b in bad)
+
+
+def test_look_alikes_turn_a_refusal_into_a_warning_only_where_every_walk_is_confirmed():
+    alike = (0, 1, 80, 3.0, False)
+    bad, warn = three_walks([(0, 1, 100, 0.1, True), (1, 2, 20, 0.1, True), alike])
+    assert not bad and len(warn) == 1 and "look alike" in warn[0]
+    bad, warn = three_walks([(0, 1, 100, 0.1, True), (1, 2, 9, 0.1, True), alike])
+    assert len(bad) == 1 and "walk 3 is hardly tested" in warn[0]
+    bad, _ = three_walks([(0, 1, 100, 0.1, True), (1, 2, 20, 0.1, True), (0, 1, 80, 3.0, True)])
+    assert any("walk 1 does not fit" in b for b in bad) and not any("walk 3" in b for b in bad)
+
+
+def test_confirmed_asks_the_turns_of_the_pairs_around(tmp_path):
+    turned = lambda deg: expm(np.radians([0.0, 0.0, deg]))
+    found = [dict(i=i, j=i, R=turned(30.0)) for i in range(5)] + [dict(i=i, j=20 + i, R=turned(40.0 * i)) for i in range(5)]
+    (tmp_path / "found").mkdir()
+    (tmp_path / "found" / "0-1.pkl").write_bytes(pickle.dumps(found))
+    held = np.array([[f["i"], f["j"] + 30, 80, 0.1] for f in (found[0], found[4], found[7])])
+    m = dict(walk=np.repeat([0, 1], 30), walk_tick=np.tile(np.arange(30) * 24, 2), R0=np.tile(np.eye(3), (60, 1, 1)), held=held)
+    assert join_check.confirmed(tmp_path, m, [(0, 1)]).tolist() == [True, True, False]
+    m["R0"][30:] = turned(77.0)  # the second walk placed otherwise: the pairs still agree with each other
+    assert join_check.confirmed(tmp_path, m, [(0, 1)]).tolist() == [True, True, False]
+
+
+def test_too_little_memory_is_said_before_the_solve(tmp_path):
     W = []
-    for n in range(2):  # together 2,654 photos: 6.0 GB with one thread, 10.1 with three, 12.1 with four
+    for n in range(2):  # together 2,654 photos: 6.0 GB
         (tmp_path / str(n)).mkdir()
         np.savez(tmp_path / str(n) / "features.npz", off=np.arange(1328) * 3000)
         W.append(dict(work=str(tmp_path / str(n))))
     (tmp_path / "walks.json").write_text(json.dumps(W))
     info = tmp_path / "meminfo"
-
-    def fit(free):
-        info.write_text(f"MemTotal: {32 * 2**20} kB\nMemAvailable: {int(free * 1e9 / 1024)} kB\n")
-        return join.threads_that_fit(tmp_path, 4, info)
-
-    assert fit(13) == 4 and not capsys.readouterr().out
-    assert fit(11) == 3 and "3 instead of 4 threads" in capsys.readouterr().out
-    assert fit(7) == 1
+    info.write_text(f"MemTotal: {32 * 2**20} kB\nMemAvailable: {int(7e9 / 1024)} kB\n")
+    join.enough_memory(tmp_path, info)
+    info.write_text(f"MemTotal: {32 * 2**20} kB\nMemAvailable: {int(5e9 / 1024)} kB\n")
     with pytest.raises(SystemExit, match="needs about 6 GB of main memory. This computer has 34 GB, of which 5 are free"):
-        fit(5)
+        join.enough_memory(tmp_path, info)
 
 
 # ---------------------------------------------------------------- the command
-def command_line(tmp_path, monkeypatch, *more, refused=(), walk="pass", joined="pass", video=False, same=False):
+def command_line(tmp_path, monkeypatch, *more, refused=(), walk="pass", joined="pass", video=False, same=False, walk_says=None):
     """The command on two videos, with stages that only write what the next one needs. Returns the exit code, the result and the stages that ran."""
     out, ran = tmp_path / "out", []
 
@@ -217,8 +247,11 @@ def command_line(tmp_path, monkeypatch, *more, refused=(), walk="pass", joined="
         if name == "splat.export":
             (home / "splat/score.json").write_text("{}")
         if name in ("path.score", "path.join_check"):
+            more_of = lambda name: (walk_says or {}) if name == "path.score" else {}
             v = walk if name == "path.score" else joined
-            (home / "path/score.json").write_text(json.dumps(dict(verdict=v, reasons=[] if v == "pass" else [f"{name} says {v}"])))
+            (home / "path/score.json").write_text(
+                json.dumps(dict(verdict=v, reasons=[] if v == "pass" else [f"{name} says {v}"], **more_of(name)))
+            )
         if name == "path.join" and args[1] == "place":
             (home / "work/placed.json").write_text(json.dumps(dict(refused=list(refused))))
         return SimpleNamespace(returncode=0)
@@ -266,6 +299,41 @@ def test_doubt_in_a_walk_stays_in_the_result(tmp_path, monkeypatch):
 def test_no_splat_of_a_refused_join(tmp_path, monkeypatch, how, last):
     code, r, ran = command_line(tmp_path, monkeypatch, **how)
     assert code == 1 and r["result"] == "fail" and r["reasons"] and ran[-1][1] == last
+
+
+SHARE = dict(cannot_pass=None, jumps=0, breaks=[], check="warn", held_returns=dict(pairs=776, good=0.62, worst_minute="6:00 to 7:00"))
+
+
+def test_a_walk_refused_for_its_share_of_pairs_alone_is_joined_and_never_passes(tmp_path, monkeypatch):
+    code, r, ran = command_line(tmp_path, monkeypatch, walk="fail", walk_says=SHARE)
+    assert code == 0 and r["result"] == "warning" and ran[-1][1] == "splat.export"
+    assert any("walk 1 failed its own check" in w and "6:00 to 7:00" in w for w in r["reasons"])
+
+
+def test_a_refused_join_of_such_a_walk_makes_no_splat(tmp_path, monkeypatch):
+    code, r, ran = command_line(tmp_path, monkeypatch, walk="fail", walk_says=SHARE, joined="fail")
+    assert code == 1 and r["result"] == "fail" and ran[-1][1] == "path.join_check"
+
+
+@pytest.mark.parametrize(
+    "worse",
+    [
+        dict(jumps=1),
+        dict(breaks=[["6:40", None, 80, 2]]),
+        dict(check="fail"),
+        dict(cannot_pass="return links contradict the path"),
+        dict(held_returns=dict(pairs=776, good=0.95)),
+        dict(held_returns=dict(pairs=5, good=0.2)),
+    ],
+)
+def test_any_other_reason_stops_before_the_join(tmp_path, monkeypatch, worse):
+    code, r, ran = command_line(tmp_path, monkeypatch, walk="fail", walk_says={**SHARE, **worse})
+    assert code == 1 and r["result"] == "fail" and not any(name.startswith("path.join") for _, name, _ in ran)
+
+
+def test_the_minute_with_most_misses():
+    assert worst_minute([[10, 400], [70, 410], [130, 415], [415, 419]]) == "6:00 to 7:00"
+    assert worst_minute([]) is None
 
 
 @pytest.mark.parametrize("how, word", [(dict(video=True), "insv"), (dict(same=True), "twice")])

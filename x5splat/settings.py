@@ -27,6 +27,7 @@ class Settings:
     link_guard_percent: float = 2.0  # at most this share of return links may be dropped. 0: no guard
     gyro_check_deg: float = 20.0  # match a pair again with the gyro if it differs by more. 0: off
     drift_free_start: bool = True  # take the drift of the size out of the chain before the first solve with return links
+    leave_out_slipped_links: bool = True  # leave out links between places seen twice whose turn the links around them contradict
     second_solve_percent: float = (
         10.0  # solve once more, more patiently, if more than this share of the return links goes against the first solve. 0: off
     )

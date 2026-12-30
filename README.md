@@ -132,7 +132,7 @@ The usual causes are fast turns in the dark, blur, and a person who fills the vi
 
 1. **Pictures.** Both lenses are joined into panoramas with the calibration in the file, corrected for the rolling shutter with the gyro.
 2. **Helpers.** Optical flow, people masks (SAM 3) and depth (MoGe-2).
-3. **Points.** Our own **spherical SIFT** on the graphics card: in panoramas of 1600 x 800, at five sizes from 2 to 5 pixels; where two sizes find one spot, one point is kept. The main setting of our technical report on spherical SIFT is a different one, with a single size. If the card cannot run it, the program says so and finds the same points on the processor. Ordinary OpenCV SIFT in twelve round views is still there as a switch (`descriptor=views_cpu`).
+3. **Points.** Our own **spherical SIFT** on the graphics card: in panoramas of 1600 x 800, at five sizes from 2 to 5 pixels; where two sizes find one spot, one point is kept. If the card cannot run it, the program says so and finds the same points on the processor. Ordinary OpenCV SIFT in twelve round views is still there as a switch (`descriptor=views_cpu`).
 4. **Path.** Neighbours, then places seen again, then a joint solve with gyro, gravity, flow and a smooth walking speed. The last solve sets the two lenses 32 mm apart.
 5. **Check** against data that the solve never used.
 6. **Splat.** Start points from the path, from depth and from surfaces matched between photos. Training on whole panoramas. The state with the best score on kept-out photos is used, and other kept-out photos give the final score.
@@ -151,20 +151,20 @@ The program estimates the camera poses of each walk, joins the walks into one mo
 |---|---|
 | **pass** | Every limit of the join was kept |
 | **warning** | Joined, but something is doubtful, in one walk or in the join. The reason is named |
-| **fail** | A walk failed its own check, the walks share too few places, or the join broke a limit. No splat is made |
+| **fail** | A walk jumps or breaks, the walks share too few places, or the join broke a limit. No splat is made |
 
-**The limits.** A fifth of the places that two walks share is kept back, and at least 90% of those picture pairs must fit. The join may bend a walk by at most one step (the way walked in a second), and by 0.3 steps at the median. Two walks may lean against each other by at most 1 degree. No walk may jump or break.
+**The limits.** A fifth of the places that two walks share is kept back. For each walk by itself, at least 90% must fit of those picture pairs that other pairs around them confirm. The join may bend a walk by at most one step (the way walked in a second), and by 0.3 steps at the median. Two walks may lean against each other by at most 1 degree. No walk may jump or break.
 
 **"The join of walk N is hardly tested"** is a warning: fewer than 10 of those kept-back pairs tie this walk to the others. The walks fit together as far as the program can see, but little is left to prove it. The splat is made. Look at the places where the walks meet before you trust it: a wall or a sign that stands there twice means that the join is wrong.
 
+- **A walk that fails only by its share of fitting picture pairs** is still joined, and the result is then a warning at best. Any other failure of a walk stops the join, even one bad second in a fast turn. Then leave that walk out.
 - **Your walks one by one:** `my-place/walk1/`, `walk2/` ... in the order you gave them. After a failed join they are still there.
 - **Which photo is from which walk:** `my-place/path/photos.csv`. In `images.bin` the names start with `walk1-`, `walk2-` ...
 - **One lens centre.** Joined walks do not use the distance between the two lenses. Near things may be a little less sharp.
-- **A small error can stay unseen.** In an open place, where most of what the photos see is far away, a pass does not rule out that one walk is shifted by up to four steps (a step is the way walked in one second), turned by one or two degrees, or a tenth too large or too small. Look at the splat where the walks meet: a wall or a sign that stands there twice shows it. A similar error can stay unseen inside one long walk: see [Known limits](#known-limits).
-- **With three or more videos, one can hide behind the others.** The check counts the shared places of all videos together. So one video that shares few places with the others can be put in a wrong spot without a warning. In one test we moved such a walk by ten steps, and once turned it right round: neither was noticed. Look at the splat where the videos meet.
+- **A small error can stay unseen.** In open places a joined walk can pass although it is up to four steps (a step is the way walked in one second), two degrees or a tenth in size off, so look for doubled walls and signs where the walks meet ([measured](docs/TESTS.md#several-walks-of-one-place)).
 - **Look-alike places can deceive it.** Between equal parts of a long front, such as repeated columns and windows, or between two equal halls, a wrong join can pass. In our tests, with links between look-alike places only, the first step put 23 of 144 together, and each time the lean gave it away. A look-alike that stands exactly level would pass, mostly with the warning above. Look at the pictures.
 - **Tested** on few places: see [docs/TESTS.md](docs/TESTS.md#several-walks-of-one-place).
-- **Main memory** grows with the square of the photos used for the poses. 30 minutes of walks together needed 12 GB for 2,650 photos. For 6,100 photos, more than an hour, it is about 52 GB. The program works out the need before it looks for shared places, and again before the joint solve. If too little is free it uses fewer threads, which takes longer but needs less: about 20 GB for the 6,100 photos with one thread. If that does not fit either, it stops at once and names both numbers.
+- **Main memory** grows with the square of the photos used for the poses. 11 minutes of walks together, 1,130 photos, needed about 2 GB for the joint solve. For 6,100 photos, more than an hour, it is about 20 GB. The program works out the need before it looks for shared places, and again before the joint solve. If too little is free it stops at once and names both numbers.
 
 ## Known limits
 
@@ -175,8 +175,8 @@ The program estimates the camera poses of each walk, joins the walks into one mo
 - **Mirrors and glass** are built as if there were a room behind them.
 - **Shadows of people** can stay on the ground, and in some places the mask hides shadowed ground where nobody stands.
 - **Things near the camera**, such as plants, paving and bars, are soft or missing.
-- **In buildings with many equal parts, a correct path can be refused.** To test a path, the program sets aside pairs of photos that seem to show the same spot at two different times of the walk. It does not use them to solve the path. Afterwards it asks how many of them fit; it needs 90%. In long halls, between rows of equal columns or on equal wall panels, two *different* spots can look the same. Such a pair can never fit, however good the path is. It happened in 2 of our walks: in an art museum only 47% fitted, in a temple 26%, although both paths were within 0.7 steps of a path that we had accepted before (a step is the way walked in one second). What to do: see [When it fails](#when-it-fails).
-- **A small error in a long walk can stay unseen.** A single walk can get a **pass** although one half of it is shifted by about one step (the way walked in one second), or is about a tenth too large. We shifted or enlarged one half of right paths on purpose: 4 of 105 such paths passed, all from walks of 13 to 30 minutes. In this test, all larger errors were refused. See [the table](docs/TESTS.md#one-walk-broken-on-purpose). Look at the splat where you came back to a place: a wall that stands there twice means that the path is wrong.
+- **In buildings with many equal parts, a correct path can be refused.** To test a path, the program keeps back pairs of photos that seem to show the same spot at two different times; 90% of them must fit. In long halls, between equal columns or wall panels, two *different* spots can look the same, and such a pair never fits. If the pairs that support each other do fit, you get a warning; otherwise the path is refused. It happened in 3 of our walks, all with right paths: one got a warning, two were refused. What to do: see [When it fails](#when-it-fails).
+- **A small error in a long walk can stay unseen.** One half of a long walk can be about one step (the way walked in one second) or a tenth in size off and still pass, so look for doubled walls where you came back to a place ([measured](docs/TESTS.md#one-walk-broken-on-purpose)).
 - **Long walks** get no more splats than short ones by default, so they are softer. They take hours, and one bad second can fail the whole walk.
 
 **Not tested:** a real 8 GB card, any card but an RTX 5090, WSL, frame rates other than 24, another person's X5, other cameras except as a stitched video.
@@ -185,6 +185,8 @@ The program estimates the camera poses of each walk, joins the walks into one mo
 
 - A walk that never returns to a place it has seen gets a warning: its drift cannot be checked.
 - **Several walks of one place:** only original `.insv` files, one lens centre, and much main memory. See [Several walks of one place](#several-walks-of-one-place).
+- **Not included:** correcting the camera poses (position and direction) during the training of the splat. The poses stay as the path gave them.
+- **Blurred photos** are used like sharp ones, in the path and in the training.
 - A recording that the camera split into several files is treated as separate walks. They join only where they saw the same places.
 
 ## Stitched video (MP4)

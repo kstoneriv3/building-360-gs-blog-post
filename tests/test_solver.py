@@ -27,3 +27,31 @@ def test_path_stays_near_its_origin():
     a, b = C - C.mean(0), C0 - C0.mean(0)
     u, s, v = np.linalg.svd(b.T @ a)
     assert np.abs(s.sum() / (a**2).sum() * a @ (u @ v).T - b).max() < 1e-3
+
+
+def test_many_threads_add_the_same_numbers_into_one_matrix():
+    """Two solves of one problem, with one thread and with eight."""
+    import ctypes
+
+    from x5splat.path.solver import L, P
+
+    g = np.random.default_rng(3)
+    n, m = 40, 6000
+    C = np.stack((np.arange(n) * 1.0, np.sin(np.arange(n) / 4), np.zeros(n)), 1)
+    R, X = expm(g.normal(size=(n, 3)) * 0.3), g.normal(size=(m, 3)) * [20, 6, 3] + [n / 2, 12, 0]
+    cam = np.sort(np.argsort(g.random((m, n)), 1)[:, :10], 1).ravel().astype(np.int32)
+    v = np.einsum("kji,kj->ki", R[cam], np.repeat(X, 10, 0) - C[cam]) + g.normal(size=(10 * m, 3)) * 0.01
+    b, off, sg = v / np.linalg.norm(v, axis=1, keepdims=True), np.arange(m + 1, dtype=np.int64) * 10, np.full(10 * m, 1e-3)
+    openmp, out = ctypes.CDLL("libgomp.so.1"), []
+    usual = openmp.omp_get_max_threads()
+    L.set_offsets(None, P(b))
+    try:
+        for threads in (1, 8):
+            openmp.omp_set_num_threads(threads)
+            S, h = np.zeros((6 * n, 6 * n)), np.zeros(6 * n)
+            L.build(n, m, P(off), P(cam), P(b), P(sg), P(R), P(C), P(X), ctypes.c_double(2.0), ctypes.c_double(1e-3), P(S), P(h))
+            out.append((S, h))
+    finally:
+        openmp.omp_set_num_threads(usual)
+    for one, many in zip(*out):
+        assert np.abs(one).max() > 0 and np.abs(one - many).max() < 1e-11 * np.abs(one).max()

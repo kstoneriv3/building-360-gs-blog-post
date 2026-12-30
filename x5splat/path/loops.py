@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from . import pipeline as pl
-from .geom import angdeg, unit, vecdeg
+from .geom import angdeg, logm, unit, vecdeg
 from .matchlib import best, cover, verify
 from .pipeline import D2, pmap
 from .solver import residuals, triangulate
@@ -232,6 +232,22 @@ def drift(r, C, near, acc):
     )
 
 
+def slipped(r, links):
+    """Links between places seen twice whose turn is off from what the links around them say: under a repeating ceiling, or along equal windows, a
+    part of the matches slips by one cell. Same test as for the kept-back pairs (score.turned_alone). The path is not asked, so nothing is taken out
+    for contradicting it. If more than a fifth are off, none is: so many are not slips. Returns the links to leave out, and how many were off."""
+    from .score import LEFT_OUT, turned_alone
+
+    e = sorted(links)
+    if not e:
+        return set(), 0
+    rows = np.zeros((len(e), 7))
+    rows[:, 4:7] = logm(np.array([r.E[x]["R"] for x in e]))
+    off = turned_alone(r.k[np.array(e)] / 24, rows, r.I)
+    n = int(off.sum())
+    return {x for x, o in zip(e, off) if o} if n <= LEFT_OUT * len(e) else set(), n
+
+
 def k_loops(r, near, R, C, T, rounds=3):
     r.step = np.median(np.linalg.norm(np.diff(C, axis=0), axis=1))
     acc, tried = set(), {}
@@ -265,6 +281,11 @@ def k_loops(r, near, R, C, T, rounds=3):
             if v == "ok":
                 now.add(e)
                 r.E[e] = d
+        if r.on.leave_out_slipped_links:
+            out, n = slipped(r, now)
+            now -= out
+            why["turn off from the links around it"] = n
+            why["left out for that"] = len(out)
         acc = now
         near_ = drift(r, C, near, acc) if q == 0 else {}
         r.log.add(

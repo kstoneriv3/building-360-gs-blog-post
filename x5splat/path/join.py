@@ -8,7 +8,6 @@ A fifth of the found places is held back. Only join_check.py uses them.
 
 Ticks of the joined model: tick of the walk + its offset (see offsets()). So every photo has its own number, and the joined work folder looks like that of one walk."""
 
-import ctypes
 import itertools
 import json
 import os
@@ -147,7 +146,7 @@ def search(work):
     global FEATURES
     W, found = walks(work), Path(work) / "found"
     found.mkdir(exist_ok=True)
-    threads_that_fit(work, 1)  # nothing is searched for walks that cannot be joined here
+    enough_memory(work)  # nothing is searched for walks that cannot be joined here
     kinds = {str(np.load(Path(w["work"]) / "features.npz").get("descriptor", "")) for w in W}
     kinds = {features.SPHERE if k == features.SPHERE_CPU else k for k in kinds}  # the same points, made on the card or on the processor
     if len(kinds) > 1:
@@ -439,27 +438,21 @@ def more_links(r, pairs, found):
 
 
 # ---------------------------------------------------------------- solve
-def memory(photos, features, threads):
-    """Main memory of the solve in GB: every thread of the solver (native/ba_lens.cpp) fills its own square matrix of 6 rows per photo, and 0.5 KB
-    per feature. Measured with 4 threads, 2,654 photos and 8.0 million features: 10.8, 11.3 and 11.8; this gives 12.1."""
-    return threads * (6 * photos) ** 2 * 8 / 1e9 + 0.5 * features / 1e6
+def memory(photos, features):
+    """Main memory of the solve in GB: the solver's square matrix of 6 rows per photo, and 0.5 KB per feature. Measured: 1.85 for 1,133 photos and
+    3.4 million features; this gives 2.07."""
+    return (6 * photos) ** 2 * 8 / 1e9 + 0.5 * features / 1e6
 
 
-def threads_that_fit(work, most, info="/proc/meminfo"):
-    """How many threads the solve may use in the memory that is free now. Stops if one is too many: better now than after an hour."""
+def enough_memory(work, info="/proc/meminfo"):
+    """Stops if the solve does not fit in the memory that is free now: better now than after an hour."""
     have = {l.split(":")[0]: int(l.split()[1]) * 1024 / 1e9 for l in Path(info).read_text().splitlines()}
     size = [np.load(Path(w["work"]) / "features.npz")["off"] for w in walks(work)]
-    need = [memory(sum(len(x) - 1 for x in size), sum(int(x[-1]) for x in size), n) for n in range(1, most + 1)]
-    fit = sum(x <= have["MemAvailable"] for x in need)
-    if not fit:
+    need = memory(sum(len(x) - 1 for x in size), sum(int(x[-1]) for x in size))
+    if need > have["MemAvailable"]:
         raise SystemExit(
-            f"Joining these walks needs about {need[0]:.0f} GB of main memory. This computer has {have['MemTotal']:.0f} GB, of which {have['MemAvailable']:.0f} are free. If closing other programs is not enough, join fewer or shorter walks"
+            f"Joining these walks needs about {need:.0f} GB of main memory. This computer has {have['MemTotal']:.0f} GB, of which {have['MemAvailable']:.0f} are free. If closing other programs is not enough, join fewer or shorter walks"
         )
-    if fit < most:
-        print(
-            f"{fit} instead of {most} threads for the solve: with {most} it would need about {need[-1]:.0f} GB of main memory", flush=True
-        )
-    return fit
 
 
 def adjust(r, links, state):
@@ -578,8 +571,7 @@ def solve(work, out):
     out.mkdir(parents=True, exist_ok=True)
     W, placed = walks(work), read(work / "placed.pkl")
     start = offsets([w["ticks"] for w in W])
-    openmp = ctypes.CDLL("libgomp.so.1")  # the solver's threads; those of the linear algebra library stay
-    openmp.omp_set_num_threads(threads_that_fit(work, openmp.omp_get_max_threads()))
+    enough_memory(work)
     V = load_all(work)
     r = Together(V, placed["T"])
     state, saved = out / "state.pkl", out / "links.pkl"
