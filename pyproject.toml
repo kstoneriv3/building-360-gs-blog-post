@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "x5splat"
+version = "0.1.0"
+description = "From an Insta360 X5 video to camera poses and a Gaussian splat, with one command"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY.md"]
+dependencies = [
+  "numpy>=2.2",
+  "scipy>=1.15",
+  "opencv-python-headless>=4.12",
+  "av>=14",
+  "protobuf>=6",
+  "threadpoolctl>=3.5",
+  "torch==2.8.0",
+  "torchvision==0.23.0",
+  "gsplat==1.5.3",
+  "ninja",
+  "setuptools<81",
+  "transformers>=5",
+  "huggingface-hub>=1",
+  "moge @ git+https://github.com/microsoft/MoGe.git@7ff472ddecc2f05fa2efc5396337b3e0de5f7247",
+]
+
+[project.scripts]
+x5splat = "x5splat.command:main"
+
+[project.optional-dependencies]
+test = ["pytest", "ruff"]
+
+[tool.setuptools.packages.find]
+include = ["x5splat*"]
+
+[tool.setuptools.package-data]
+x5splat = ["native/*.cpp", "gpu/*.cpp", "spherical_sift/*.cu", "spherical_sift/*.cpp", "splat/kernels/*.cu"]
+
+[tool.uv.pip]
+no-sources = true               # MoGe's project file asks for another CUDA version of PyTorch
+extra-index-url = ["https://download.pytorch.org/whl/cu128"]
+index-strategy = "unsafe-best-match"

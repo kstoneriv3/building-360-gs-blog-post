@@ -1,0 +1,24 @@
+name: tests
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - name: Install (PyTorch for the processor; without the depth network, which these tests do not need)
+        run: |
+          uv venv
+          uv pip install --index-strategy unsafe-best-match --extra-index-url https://download.pytorch.org/whl/cpu \
+            torch==2.8.0+cpu torchvision==0.23.0+cpu numpy scipy opencv-python-headless av protobuf threadpoolctl huggingface-hub gsplat==1.5.3 pytest ruff
+          uv pip install --no-deps -e .
+      - run: .venv/bin/ruff check x5splat tests
+      - run: .venv/bin/ruff format --check x5splat tests
+      - run: .venv/bin/python -m pytest -q tests

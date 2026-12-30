@@ -1,0 +1,304 @@
+"""Judge a finished path with data that the solve never used: kept-back return pairs, gyro blocks and accelerometer samples. Writes score.json with pass, warning or fail."""
+
+import json
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from ..camera.spheretrack import Faces, rotation, track
+from . import audit, check_model, lenses, no_sensors
+from .data import grey
+from .geom import angdeg, epifit, epipolar, expm, rays, unit, vecdeg
+from .gyrocal import calibrated
+from .matchlib import best, verify
+from .turned import turned
+
+GOOD_SHARE, FEW_PAIRS = 0.9, 10
+LEFT_OUT = 0.2  # at most this share of the kept-back pairs may be left out of the judgement
+WEAK, BESIDE, EACH_SIDE, ACROSS = (
+    100,
+    10,
+    3,
+    1.0,
+)  # matches, seconds, pairs, degrees: when a broken place is only a weak one, see weak_place()
+
+
+def load_model(p):
+    """k, R, C, X, obs (camera index, point index, ray)."""
+    z = np.load(Path(p) / "model.npz")
+    g = z["placed"]
+    idx = np.cumsum(g) - 1
+    pt = np.repeat(np.arange(len(z["off"]) - 1), np.diff(z["off"]))
+    o = g[z["cam"]]
+    return z["k"][g], z["R"][g], z["C"][g], z["X"], idx[z["cam"][o]], pt[o], z["b"][o].astype(float)
+
+
+def turned_alone(sec, rows, I, reach=6, limit=3.0, few=3):
+    """Which pairs of places seen twice say something else than the pairs around them. Along a row of equal windows the matches of one pair can slip to
+    the next window, and matches in one small patch do not fix a turn. Then its turn is off by several degrees from what the pairs within
+    `reach` seconds at both ends say, carried over with the gyro. The path is not asked: where the path is wrong, the pairs still agree.
+    A pair with fewer than `few` such neighbours is not judged. sec: the two seconds of each pair, rows: what audit.py found, I: the gyro."""
+    turn, tick = expm(rows[:, 4:7]), np.round(sec * 24).astype(int)
+    alone = np.zeros(len(sec), bool)
+    for h in range(len(sec)):
+        n = np.flatnonzero((abs(sec - sec[h]) <= reach).all(1))
+        n = [m for m in n if m != h and all(not I.from_pictures or I.sure(*sorted((tick[h, e], tick[m, e]))) for e in (0, 1))]
+        if len(n) >= few:
+            say = np.array([I.rel(tick[h, 0], tick[m, 0]) @ turn[m] @ I.rel(tick[m, 1], tick[h, 1]) for m in n])
+            alone[h] = np.median(angdeg(turn[h].T @ say)) > limit
+    return alone
+
+
+def left_out(sec, rows, held, I):
+    """Which of the kept-back pairs are not judged, and how many are out of line. If those are more than a fifth, all pairs are judged:
+    so many cannot all be look-alikes, and the test must not become empty."""
+    alone = turned_alone(sec, rows, I)[held]
+    n = int(alone.sum())
+    return (alone if n <= LEFT_OUT * len(alone) else np.zeros(len(alone), bool)), n
+
+
+def weak_place(breaks, jumps, sec, good, turn):
+    """Is the only broken place of a walk one where the pictures say little, and does everything else hold it? Then it is a warning.
+    A break in a well seen place kills strong pairs of neighbours, and the visits before or after it no longer fit. All must hold:
+    the walk has one break and no jump; no pair that died there had WEAK matches; within BESIDE seconds before and after it at least
+    EACH_SIDE kept-back pairs start or end, and GOOD_SHARE of each side fit; the turn across it is the one of the gyro, to ACROSS degrees.
+    breaks: what check_model.py found. sec: the two seconds of each kept-back pair, good: does it fit. turn: degrees off the gyro, None without a gyro."""
+    if len(breaks) != 1 or jumps or breaks[0]["jump_times_usual_step"] is not None:
+        return False
+    a, b = breaks[0]["from_frame"] / 24, breaks[0]["to_frame"] / 24
+    before, after = ((sec >= a - BESIDE) & (sec <= a)).any(1), ((sec >= b) & (sec <= b + BESIDE)).any(1)
+    held = all(m.sum() >= EACH_SIDE and good[m].mean() >= GOOD_SHARE for m in (before, after))
+    return bool(breaks[0]["strongest_lost"] < WEAK and held and turn is not None and turn < ACROSS)
+
+
+def measure(clip, folder):
+    I = calibrated(clip)
+    k, Rm, C, X, oc, op, ob = load_model(folder)
+    s = k / 24
+    pos = {int(q): i for i, q in enumerate(k)}
+    out = {}
+    sh_ = Path(folder) / "sheet.json"
+    out["cannot_pass"] = json.loads(sh_.read_text()).get("result", {}).get("cannot_pass") if sh_.exists() else None
+    step = np.median(np.linalg.norm(np.diff(C, axis=0), axis=1)[np.diff(k) == 24])
+    base = np.arange(0, (I.n - 1) // 24 * 24 + 1, 24)
+    out["placed_1hz"] = float(np.mean([q in pos for q in base]))
+    rep = check_model.check(folder, Path(folder) / "matches.db")
+    out["check"] = rep["status"]
+    w = next(iter(rep["walks"].values()))
+    out["breaks"] = [(b["time"], b["jump_times_usual_step"], b["matches_across"], b["matches_that_survived"]) for b in w["breaks"]]
+    out["break_ticks"] = [(b["from_frame"], b["to_frame"]) for b in w["breaks"]]
+    out["stray"] = len(w["stray_cameras"])
+    out["check_warnings"] = rep["warnings"]
+    out["check_problems"] = rep["problems"]
+    _, jumps, _ = check_model.find_jumps(C, k)
+    out["jumps"] = len(jumps)
+    # 2 reversals: LK direction measured inside each second, on the middle 0.25 s pair, image rotation only
+    L = lk_dirs(clip)
+    rev = []
+    ang = []
+    for a, t, sg in L:
+        i, j = pos.get(a), pos.get(a + 24)
+        if i is None or j is None or (I.from_pictures and not I.sure(a, a + 6)):
+            continue
+        v = Rm[i].T @ (C[j] - C[i])
+        if np.linalg.norm(v) < 0.3 * step:
+            continue
+        e = float(vecdeg(I.rel(a, a + 6) @ t, v))
+        ang.append(e)
+        if e > 90:
+            rev.append(a / 24)
+    out["reversals"] = rev
+    out["direction_deg_p50_p90"] = np.percentile(ang, [50, 90]).round(2).tolist()
+    # 3 held returns
+    lens = lenses.of_model(clip, folder)
+    out["lens_centres"] = 2 if lens else 1
+    sec, rows, held, epi = audit.held(clip)
+    alone, out_of_line = left_out(sec, rows, held, I)
+    er, rr, lost = [], [], []
+    for (a, b), r_ in zip(sec[held], rows[held]):
+        i, j = pos.get(round(a * 24)), pos.get(round(b * 24))
+        lost.append(i is None or j is None)
+        if lost[-1]:
+            er.append(180.0)
+            rr.append(180.0)
+            continue
+        p, q = held_rays(clip, int(r_[0]), int(r_[1]))
+        er.append(float(np.degrees(np.median(epipolar(p, q, Rm[i], Rm[j], C[i], C[j], lens)))))
+        rr.append(float(angdeg(expm(r_[4:7]).T @ Rm[i].T @ Rm[j])))
+    er, rr = np.array(er), np.array(rr)
+    every = (er < 0.5) & (rr < 5)
+    er, g, miss, eid = er[~alone], every[~alone], int(sum(x for x, y in zip(lost, alone) if not y)), epi[held][~alone]
+    out["held_returns"] = dict(
+        pairs=len(er),
+        missing=miss,
+        out_of_line=out_of_line,
+        left_out=[(int(x), int(y)) for x, y in sec[held][alone]],
+        good=float(g.mean()) if len(g) else None,
+        episodes=len(set(eid)),
+        episodes_good=float(np.mean([g[eid == e].mean() > 0.5 for e in set(eid)])) if len(g) else None,
+        median_error_deg=float(np.median(er)) if len(g) else None,
+        bad_pairs=[(float(x), float(y)) for (x, y), z in zip(sec[held][~alone], g) if not z][:400],
+    )
+    if out["breaks"]:
+        i, j = (pos.get(t) for t in out["break_ticks"][0])
+        off = None if I.from_pictures or i is None or j is None else float(angdeg(I.rel(k[i], k[j]).T @ Rm[i].T @ Rm[j]))
+        out["weak_place"] = len(rep["problems"]) == 1 and weak_place(w["breaks"], out["jumps"], sec[held], every, off)
+    # 4 tilt on accelerometer samples not used
+    u, nrm, sd = I.up(k)
+    lim = 0.15 if ((abs((g_ := I.up(base))[1] - 1) < 0.05) & (g_[2] < 0.15)).sum() >= 100 else np.median(g_[2])
+    calm = (abs(nrm - 1) < 0.05) & (sd < lim)
+    W = np.einsum("nij,nj->ni", Rm, u)
+    up = unit(np.median(W[calm], 0))
+    up = unit(np.median(W[calm & (vecdeg(W, up) < 15)], 0))
+    hs = np.load(Path(clip) / "features.npz")["k"][2::5]
+    hh = np.isin(k, hs) & (k % 24 == 0)
+    out["tilt_deg_p50_p90"] = np.percentile(vecdeg(W[calm & hh], up), [50, 90]).round(3).tolist()
+    out["tilt_all_frames_p50"] = round(float(np.median(vecdeg(W[calm & np.isin(k, hs)], up))), 3)
+    q = [vecdeg(unit(W[m].mean(0)), up) for a in np.arange(0, s[-1], 20) if (m := (s >= a) & (s < a + 20) & calm).sum() > 6]
+    out["tilt_20s_means_p50_max"] = np.percentile(q, [50, 100]).round(3).tolist()
+    no = turned(I, k, Rm)
+    out["turned"] = no
+    if no and not (out["cannot_pass"] or "").count("path turned over"):
+        out["cannot_pass"] = "; ".join(x for x in (out["cannot_pass"], no) if x)
+    touched = [
+        p
+        for q in (json.loads(sh_.read_text())["steps"] if sh_.exists() else [])
+        if q["step"] == "4 gyro check in kept-back blocks"
+        for p in q["pairs"]
+    ]
+    skip = lambda a: any(x < a + 24 and y > a for x, y in touched)
+    left = 0  # the gyro helped there: no longer independent of it
+    # 5 gyro samples not used (bias from the clip's own 80 image rotations, not from any arm)
+    hb = np.random.default_rng(777).random(int((s_last(clip) + 1) // 5) + 1) < 0.1
+    e = []
+    for a in base[:-1] if not I.from_pictures else ():
+        if a in pos and a + 24 in pos and hb[int(a / 24 // 5)] and hb[int((a / 24 + 1) // 5)]:
+            if skip(a):
+                left += 1
+                continue
+            i, j = pos[a], pos[a + 24]
+            e.append(float(angdeg(I.rel(a, a + 24).T @ Rm[i].T @ Rm[j])))
+    out["held_gyro_deg_p50_p90"] = np.percentile(e, [50, 90]).round(3).tolist() if e else None
+    out["held_gyro_n"] = len(e)
+    out["held_gyro_left_out"] = left
+    saved = json.loads(sh_.read_text()).get("kept_back_gyro") if sh_.exists() else None
+    if saved:
+        out["held_gyro_deg_p50_p90"], out["held_gyro_n"], out["held_gyro_left_out"], out["kept_back_gyro"] = (
+            saved["deg_p50_p90_max"] and saved["deg_p50_p90_max"][:2],
+            saved["steps"],
+            saved["left_out"],
+            saved,
+        )  # measured before the gyro was used there: only that number is independent
+    if I.from_pictures:
+        for q in ("tilt_deg_p50_p90", "tilt_all_frames_p50", "tilt_20s_means_p50_max"):
+            out[q] = None  # there is no accelerometer
+        up, out["not_checked"] = no_sensors.report(I, k, Rm, C)
+        at = (
+            np.abs(np.arange(I.n)[:, None] - k[None]).argmin(1)
+            if I.n * len(k) < 1e7
+            else np.clip(np.searchsorted(k, np.arange(I.n)), 0, len(k) - 1)
+        )
+        np.save(Path(folder) / "down.npy", -(Rm.transpose(0, 2, 1) @ up)[at])
+    out.update(verdict(clip, out, int(len(np.load(Path(folder) / "model.npz")["k"]) - len(k))))
+    (Path(folder) / "score.json").write_text(json.dumps(out, indent=1, default=lambda x: x.item() if hasattr(x, "item") else str(x)))
+    return out
+
+
+def verdict(clip, q, unplaced):
+    """fail, warning or pass, and why, in plain words."""
+    bad, warn = [], []
+    h = q["held_returns"]
+    if q["cannot_pass"]:
+        bad.append(q["cannot_pass"])
+    if q["jumps"]:
+        bad.append(f"the path jumps in {q['jumps']} places")
+    enough = h["pairs"] >= FEW_PAIRS and h["good"] >= GOOD_SHARE
+    if q["check"] == "fail" and q.get("weak_place") and enough:
+        warn.append(f"weak place at {q['breaks'][0][0]}: the pictures there hold the path together only loosely. Look there in the splat")
+    elif q["check"] == "fail":
+        bad += q["check_problems"]
+    if h["pairs"] >= FEW_PAIRS and h["good"] < GOOD_SHARE:
+        bad.append(
+            f"only {100 * h['good']:.0f}% of {h['pairs']} kept-back picture pairs from different visits fit the path (at least {100 * GOOD_SHARE:.0f}% needed)"
+        )
+    if h["pairs"] < FEW_PAIRS:
+        warn.append(
+            f"the walk hardly returns to places seen before ({h['pairs']} kept-back pairs), so drift over the walk could not be checked"
+        )
+    if q["check"] == "warn":
+        warn += q["check_warnings"]
+    if len(q["reversals"]) > 3:
+        warn.append(f"the walking direction disagrees with the pictures at {len(q['reversals'])} moments")
+    if unplaced:
+        warn.append(
+            f"{unplaced} picture{'s' if unplaced > 1 else ''} could not be placed and stay{'' if unplaced > 1 else 's'} out of the splat"
+        )
+    if json.loads((Path(clip) / "refused_masks.json").read_text())["flag"]:
+        warn.append("several people masks failed the mask check; look at the masks")
+    return dict(verdict="fail" if bad else "warning" if warn else "pass", reasons=bad + warn)
+
+
+def s_last(clip):
+    return np.load(Path(clip) / "features.npz")["k"][-1] / 24
+
+
+_H = {}
+
+
+def held_rays(clip, a, b):
+    """Matches of a held pair, from shared features, verified without gyro."""
+    p = Path(clip) / "held_matches.npz"
+    if not _H:
+        if p.exists():
+            z = np.load(p)
+            _H.update({k: z[k] for k in z.files})
+        else:
+            z = np.load(Path(clip) / "features.npz")
+            z = {k: z[k] for k in z.files}
+            u = lambda i: (lambda x: x / np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-6))(
+                z["desc"][z["off"][i] : z["off"][i + 1]].astype(np.float32)
+            )
+            ry = lambda i: rays(z["xy"][z["off"][i] : z["off"][i + 1]].astype(float), 1600)
+            s, rows, h, _ = audit.held(clip)
+            for x in rows[h]:
+                i, j = int(x[0]), int(x[1])
+                m = best(u(i), u(j))
+                P, Q = ry(i)[m[:, 0]], ry(j)[m[:, 1]]
+                v = verify(P, Q, i * 10007 + j)
+                _H[f"{i}-{j}"] = np.stack([P[v["in"]], Q[v["in"]]])
+            np.savez(p, **_H)
+    return _H[f"{a}-{b}"]
+
+
+def lk_dirs(clip):
+    """Direction over the first 0.25 s of each second from LK on image faces, no gyro. Cached."""
+    p = Path(clip) / "lk_dirs.npz"
+    if p.exists():
+        z = np.load(p)
+        return list(zip(z["k"].tolist(), z["t"], z["s"]))
+    fc = Faces(480)
+    K = np.load(Path(clip) / "carried.npz")["keep"]
+    o = []
+    cv2.setNumThreads(2)
+    for a in range(6, len(K) * 6 - 30, 24):
+        A, B = grey(clip, a), grey(clip, a + 6)
+        mk = [
+            (z > 127).astype(np.uint8) * 255
+            for z in fc.sample(cv2.resize(K[a // 6].astype(np.uint8) * 255, (1600, 800), interpolation=cv2.INTER_NEAREST))
+        ]
+        p_, q_ = track(fc, fc.sample(A), fc.sample(B), 150, 21, 0.3, mk)
+        if len(p_) < 60:
+            continue
+        Ri, _ = rotation(q_, p_)
+        f = epifit(p_, q_, Ri, iters=15)
+        if f["sign"] > 0.85 and np.degrees(np.sqrt(np.trace(f["cov"][3:, 3:]))) < 2:
+            o.append((a - 6, f["t"], f["sign"]))
+    np.savez(p, k=[x[0] for x in o], t=[x[1] for x in o], s=[x[2] for x in o])
+    return o
+
+
+if __name__ == "__main__":
+    r = measure(sys.argv[1], sys.argv[2])
+    print("result:", r["verdict"], "; ".join(r["reasons"]) or "all checks passed", flush=True)
