@@ -27,7 +27,7 @@ From a 360-degree video of an Insta360 X5, or several walks of one place, to cam
 |---|---|
 | System | Linux, x86-64 |
 | Graphics card | NVIDIA, RTX 20 or newer, 8 GB. Tested on **one** card, an RTX 5090, with its memory limited to 7.4 GiB; the most used was 6.0 GiB. No real 8 GB card has been tried. Close other programs that use the card |
-| Main memory | 16 GB for walks of a few minutes, 32 GB for 10 minutes or more. The most measured was 18.3 GB |
+| Main memory | 16 GB for walks of a few minutes, 32 GB for 10 minutes or more. The most measured was 18.3 GB for one walk, 25.8 GB for five walks joined |
 | Disk | 11 GB for the packages and network weights, then about 1 GB per minute of video |
 | Software | NVIDIA driver, [CUDA toolkit 12.x](https://developer.nvidia.com/cuda-12-8-0-download-archive) (`nvcc`; the driver alone does not have it). **RTX 50 cards need 12.8 or a newer 12.x**; the package of Ubuntu is older, and 13 does not work. Set `CUDA_HOME` to its folder, for example `/usr/local/cuda-12.8`. Also `g++`, `git`, [uv](https://docs.astral.sh/uv/). Or [Docker](docker/README.md) |
 | Time | 23.5 minutes for a walk of 1.9 minutes, 10 of them on the card: RTX 5090 with the 7.4 GiB limit, AMD Ryzen Threadripper 7970X, while other work used the computer. Walks of 25 minutes take hours |

@@ -72,6 +72,14 @@ def confirmed(sec, rows, held, I, reach=6, near=1.0, few=3):
     return np.array(sure, bool)
 
 
+def unseen(s, end, least=30, few=3):
+    """The longest stretches of a walk, up to `few` of more than `least` seconds, in which no confirmed pair starts or ends. If a part of the path
+    in there is off, the second look cannot see it. s: the two seconds of each confirmed pair, end: the last second of the walk."""
+    t = np.unique(np.concatenate([[0.0], s.ravel(), [end]]))
+    gaps = sorted(((b - a, a, b) for a, b in zip(t, t[1:]) if b - a > least), reverse=True)[:few]
+    return sorted((float(a), float(b)) for _, a, b in gaps)
+
+
 def second_look(s, sure, good):
     """Do the confirmed pairs fit? Asked only where too few of all pairs do. s: the two seconds of each kept-back pair. Nine of ten must fit, over
     the whole walk and also among those that span any one moment: a path that is wrong from some moment on is seen by the pairs across it."""
@@ -141,6 +149,11 @@ def second_solve(clip, folder):
     return dict(q["place_test"], holds=q["place_test"]["holds"] and q["verdict"] != "fail")
 
 
+def shares(v, at, digits=3):
+    """Percentiles of v, or None if there is nothing to measure: a recording of a few seconds may have no calm moment."""
+    return np.percentile(v, at).round(digits).tolist() if len(v) else None
+
+
 def measure(clip, folder):
     I = calibrated(clip)
     k, Rm, C, X, oc, op, ob = load_model(folder)
@@ -178,7 +191,7 @@ def measure(clip, folder):
         if e > 90:
             rev.append(a / 24)
     out["reversals"] = rev
-    out["direction_deg_p50_p90"] = np.percentile(ang, [50, 90]).round(2).tolist()
+    out["direction_deg_p50_p90"] = shares(ang, [50, 90], 2)
     # 3 held returns
     lens = lenses.of_model(clip, folder)
     out["lens_centres"] = 2 if lens else 1
@@ -211,7 +224,8 @@ def measure(clip, folder):
         bad_pairs=[(float(x), float(y)) for (x, y), z in zip(sec[held][~alone], g) if not z][:400],
     )
     if len(g) >= FEW_PAIRS and g.mean() < GOOD_SHARE:
-        out["second_look"] = second_look(sec[held], confirmed(sec, rows, held, I), every)
+        sure = confirmed(sec, rows, held, I)
+        out["second_look"] = dict(second_look(sec[held], sure, every), unseen=unseen(sec[held][sure], s[-1]))
     if out["breaks"]:
         i, j = (pos.get(t) for t in out["break_ticks"][0])
         off = None if I.from_pictures or i is None or j is None else float(angdeg(I.rel(k[i], k[j]).T @ Rm[i].T @ Rm[j]))
@@ -234,10 +248,10 @@ def measure(clip, folder):
     up = unit(np.median(W[calm & (vecdeg(W, up) < 15)], 0))
     hs = np.load(Path(clip) / "features.npz")["k"][2::5]
     hh = np.isin(k, hs) & (k % 24 == 0)
-    out["tilt_deg_p50_p90"] = np.percentile(vecdeg(W[calm & hh], up), [50, 90]).round(3).tolist()
-    out["tilt_all_frames_p50"] = round(float(np.median(vecdeg(W[calm & np.isin(k, hs)], up))), 3)
+    out["tilt_deg_p50_p90"] = shares(vecdeg(W[calm & hh], up), [50, 90])
+    out["tilt_all_frames_p50"] = (shares(vecdeg(W[calm & np.isin(k, hs)], up), [50]) or [None])[0]
     q = [vecdeg(unit(W[m].mean(0)), up) for a in np.arange(0, s[-1], 20) if (m := (s >= a) & (s < a + 20) & calm).sum() > 6]
-    out["tilt_20s_means_p50_max"] = np.percentile(q, [50, 100]).round(3).tolist()
+    out["tilt_20s_means_p50_max"] = shares(q, [50, 100])
     no = turned(I, k, Rm)
     out["turned"] = no
     if no and not (out["cannot_pass"] or "").count("path turned over"):
@@ -260,7 +274,7 @@ def measure(clip, folder):
                 continue
             i, j = pos[a], pos[a + 24]
             e.append(float(angdeg(I.rel(a, a + 24).T @ Rm[i].T @ Rm[j])))
-    out["held_gyro_deg_p50_p90"] = np.percentile(e, [50, 90]).round(3).tolist() if e else None
+    out["held_gyro_deg_p50_p90"] = shares(e, [50, 90])
     out["held_gyro_n"] = len(e)
     out["held_gyro_left_out"] = left
     saved = json.loads(sh_.read_text()).get("kept_back_gyro") if sh_.exists() else None
@@ -286,6 +300,13 @@ def measure(clip, folder):
     return out
 
 
+def where(look):
+    """The part of the warning that says where in the walk to look first."""
+    m = lambda t: f"{int(t) // 60}:{int(t) % 60:02d}"
+    at = [f"{m(a)} to {m(b)}" for a, b in look.get("unseen", [])]
+    return f", first at {', '.join(at)} of the walk: there no confirmed pair starts or ends, so an error could stay unseen" if at else ""
+
+
 def verdict(clip, q, unplaced):
     """fail, warning or pass, and why, in plain words."""
     bad, warn = [], []
@@ -304,6 +325,7 @@ def verdict(clip, q, unplaced):
         warn.append(
             f"only {100 * h['good']:.0f}% of {h['pairs']} kept-back picture pairs fit the path. But of the {look['pairs']} that other pairs around them confirm, {100 * look['good']:.0f}% fit. "
             "Probably photos of different spots that look alike were mixed up. Look for doubled walls before you trust the path"
+            + where(look)
         )
     elif h["pairs"] >= FEW_PAIRS and h["good"] < GOOD_SHARE:
         bad.append(

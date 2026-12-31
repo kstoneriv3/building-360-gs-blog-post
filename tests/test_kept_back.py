@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from x5splat.path.audit import draw
-from x5splat.path.score import confirmed, second_look, verdict
+from x5splat.path.score import confirmed, second_look, shares, unseen, verdict
 
 
 def test_a_tenth_to_a_fifth_of_the_return_pairs_is_kept_back():
@@ -68,6 +68,22 @@ def test_the_second_look_needs_pairs_that_fit_at_every_moment():
     assert not second_look(s, sure, good)["fits"]  # too few
 
 
+def test_the_warning_names_the_stretches_without_confirmed_pairs(tmp_path):
+    pairs = np.array([[100.0, 300.0], [110.0, 330.0], [125.0, 370.0], [131.0, 420.0]])
+    assert unseen(pairs, 455.0) == [(0, 100), (131, 300), (370, 420)]  # the three longest, in the order of the walk
+    assert unseen(np.arange(0, 100, 20.0).reshape(-1, 1), 100.0) == []
+    (tmp_path / "refused_masks.json").write_text('{"flag": false}')
+    q = dict(held_returns=dict(pairs=422, good=0.47), cannot_pass=None, jumps=0, check="pass", check_problems=[], reversals=[])
+    q["second_look"] = dict(pairs=86, good=0.98, worst_moment=0.97, fits=True)
+    plain = verdict(tmp_path, q, 0)
+    q["second_look"]["unseen"] = unseen(pairs, 455.0)
+    named = verdict(tmp_path, q, 0)
+    assert plain["verdict"] == named["verdict"] == "warning"
+    assert "first at 0:00 to 1:40, 2:11 to 5:00, 6:10 to 7:00 of the walk" in named["reasons"][0] and "first at" not in plain["reasons"][0]
+    q["second_look"]["fits"] = False
+    assert verdict(tmp_path, q, 0)["verdict"] == "fail"
+
+
 @pytest.mark.parametrize(
     "more, says",
     [
@@ -87,3 +103,8 @@ def test_the_second_look_is_a_warning_at_best_and_never_hides_a_fault(tmp_path, 
     if more:
         assert any("only 47% of 422" in w and "at least" in w for w in r["reasons"])
     assert verdict(tmp_path, {**q, "second_look": dict(q["second_look"], fits=False)}, 0)["verdict"] == "fail"
+
+
+def test_a_recording_too_short_to_measure_something_gives_none():
+    assert shares([], [50, 90]) is None and shares(np.zeros(0), [50]) is None
+    assert shares([1.0, 2.0, 3.0], [50, 100]) == [2.0, 3.0]

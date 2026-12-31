@@ -123,7 +123,7 @@ Find the line that was printed. Try the remedies from left to right, one at a ti
 | `broken at N places` with a time | Fast turn, darkness, blur, or a person filling the view | Look at `out/places/`. Dark: `features_per_picture=6000`. Still broken: tell the user the time. Cutting the video is not supported |
 | `weak place at` a time | Blur or little to see for a second or two; the visits before and after it hold the path | A warning. Look at `out/places/` and at that place in the splat. Doubled walls there: do not use it |
 | `only N% of ... kept-back picture pairs ... fit` (pairs of photos of the same spot, taken at two times, that the solve did not use) | A part of the walk is bent or has another size. **Or** the building has many equal parts (columns, panels, windows): two different spots look alike, and the program took their photos for a pair of the same spot | Another reason beside it, such as `jumps` or `broken at`: same as above, no splat. **This reason alone** (a line about `return links` may stand beside it), in a place with equal parts: the path may be right, and the program cannot tell. Say so. If the user agrees, `--splat-anyway`, then look in `out/splat/look/` for walls that stand twice. The result stays a **fail**. Measured: two right paths were refused like this, with 26% and 62% |
-| `kept-back picture pairs fit the path. But of the ... that other pairs around them confirm` | Many equal parts, for example a ceiling of equal cells. The pairs that support each other fit the path | A warning. Tell the user, and look for walls that stand twice in `out/splat/look/` |
+| `kept-back picture pairs fit the path. But of the ... that other pairs around them confirm` | Many equal parts, for example a ceiling of equal cells. The pairs that support each other fit the path | A warning. Tell the user, and look for walls that stand twice in `out/splat/look/`. If the message names times of the walk, tell the user those too: there an error could stay unseen |
 | `return links contradict the path, none dropped` | Photos of the same place do not agree with the path, or look-alike places were linked | Read the line after `FAIL`: "are wrong" or "could not confirm". Then as above. Do **not** set `link_guard_percent=0`: it hides the fault |
 | `path turned over`, or photos `off gravity` | A wrong turn in a blurred swing | Report it. Do not use the path |
 | `the walking direction disagrees ... at N moments` | Standing still, narrow rooms, or few distant things in view | A warning. If the kept-back pairs fit, go on |
@@ -131,7 +131,7 @@ Find the line that was printed. Try the remedies from left to right, one at a ti
 | `could not be placed` | Blur or a covered lens | A warning. They are left out |
 | `several people masks failed the mask check` | A mask covers nearly the whole picture | A warning. Look at those times in `out/work/people` |
 | `TOO FAR OFF: again with the gyro everywhere` in `out/logs/path.log` | A wrong match where the gyro was kept back for checking | Nothing. The program repairs it by itself. The path takes up to twice as long |
-| `The gyro does not fit the pictures in time` | Damaged or edited file | Use the original `.insv` |
+| `The gyro does not fit the pictures in time` | Damaged or edited file, or a dark room or a view full of near things | Use the original `.insv`. If it is the original, look at the pictures (`x5splat look`): record again with more light and more distance |
 
 ### The join of several walks
 

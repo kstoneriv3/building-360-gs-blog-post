@@ -188,7 +188,9 @@ def solve(clip, out, seed=SEED, again=None):
         whole_seconds_not_judged=int(sum((r.sky[r.F(i)] < 0).any() for i in r.base)),
     )
     if r.on.gyro and not r.sync():
-        raise SystemExit("The gyro does not fit the pictures in time. This video cannot be solved.")
+        raise SystemExit(
+            "The gyro does not fit the pictures in time. This video cannot be solved. Either the file was changed, or the pictures show too little to tell how the camera turned: too dark, or most of the view very near"
+        )
     edges = r.neighbour_pairs()
     z_ = pmap(pl._pair, edges)
     r.E = {e: d for e, d in z_ if d and "m" in d}
